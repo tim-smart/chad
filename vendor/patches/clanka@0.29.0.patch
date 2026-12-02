@@ -25,28 +25,3 @@ index e366b471effdc38ce3f7f2b30c4ce06c7c448f38..c49df8ad702f12d3879f975349b499e4
      }
      const execute = Effect.fnUntraced(function* (opts, onChange) {
          const output = yield* Queue.unbounded();
-diff --git a/src/AgentExecutor.ts b/src/AgentExecutor.ts
-index d5c700e0926a511ac7e4bdebf4587c1f00fcf176..98e035c104031e62935e45941384faf0eea03561 100644
---- a/src/AgentExecutor.ts
-+++ b/src/AgentExecutor.ts
-@@ -321,6 +321,7 @@ export interface LocalOptions<Toolkit extends Toolkit.Any = never> {
- }
- 
- type LocalServices<Toolkit> =
-+  | Scope.Scope
-   | ToolkitRenderer
-   | FileSystem.FileSystem
-   | Path.Path
-@@ -487,7 +488,11 @@ const makeLocalWith = Effect.fnUntraced(function* <
-   })
- 
-   if (typeof process !== "undefined") {
--    process.on("uncaughtException", () => {})
-+    const onUncaughtException = () => {}
-+    yield* Effect.acquireRelease(
-+      Effect.sync(() => process.on("uncaughtException", onUncaughtException)),
-+      () => Effect.sync(() => process.off("uncaughtException", onUncaughtException)),
-+    )
-   }
- 
-   const execute = Effect.fnUntraced(function* (

@@ -42,5 +42,8 @@ minimumReleaseAgeExclude:
   - clanka@0.29.0
   - dfx@1.1.2
 
+# clanka 0.29.0 adds an uncaughtException listener for each local executor and never removes it, so every session
+# that left memory kept one. The patch is tied to this version: a clanka bump fails the install until the patch is
+# made again for the new version, or dropped once clanka has the fix.
 patchedDependencies:
   clanka@0.29.0: vendor/patches/clanka@0.29.0.patch

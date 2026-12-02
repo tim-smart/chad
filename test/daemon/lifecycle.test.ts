@@ -2,7 +2,7 @@ import { Duration } from "effect"
 import { expect, onTestFinished, test } from "vitest"
 import { scenario, type Scenario } from "../support/driver.ts"
 import { printed, runs } from "../support/model.ts"
-import { lines as waitForLines, says, sessions } from "../support/owner.ts"
+import { says, sessions } from "../support/owner.ts"
 
 /** The system prompt a model call carries. */
 const system = (call: { readonly body: unknown } | undefined) => {
@@ -44,36 +44,33 @@ test(
     const thread = await fakes.chat.makeThread("direct")
     await says(running, thread, "remember the word heron")
     await fakes.model.received(2)
-    const first = handlers()
+    expect(handlers()).toHaveLength(baseline.length + 1)
     const other = await fakes.chat.makeThread("direct")
     await says(running, other, "wait here")
     await fakes.model.received(3)
-    const overlap = handlers()
-    const active = overlap.filter((listener) => !first.includes(listener))
+    const both = handlers()
+    expect(both).toHaveLength(baseline.length + 2)
     await fakes.model.release(1)
     await fakes.chat.answers(thread, 1)
-    const [session, otherSession] = sessions(running)
+    const [session] = sessions(running)
     const id = String(session?.["id"])
     expect(lines(running, "session.restored")).toEqual([])
 
     const passivated = await running.logged("session.passivated")
     expect(passivated.level).toBe("INFO")
     expect(passivated.annotations["session"]).toBe(id)
-    expect(first).toHaveLength(baseline.length + 1)
-    expect(overlap).toEqual([...first, ...active])
-    expect(active).toHaveLength(1)
-    expect(handlers()).toEqual([...baseline, ...active])
+    // The session still in memory keeps its own listener, and the one that left took only its own.
+    expect(handlers()).toEqual([...baseline, both.at(-1)])
     await fakes.model.release(2)
     await fakes.chat.answers(other, 1)
     await running.logged(
       "session.passivated",
-      (line) => line.annotations["session"] === otherSession?.["id"],
+      (line) => line.annotations["session"] !== id,
     )
     expect(handlers()).toEqual(baseline)
     const frozen = sessions(running)[0]
 
     await says(running, thread, "which word")
-    await waitForLines(running, "turn.ended", 3)
     await fakes.chat.answers(thread, 2)
     const restored = await running.logged("session.restored")
     expect(restored.level).toBe("INFO")
