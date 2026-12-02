@@ -43,8 +43,8 @@ export const closedForGood: ReadonlyArray<number> = [
  *
  * The `reason` it logs is the close reason dfx gave when it closed the socket itself, or `unknown`.
  * `patches/dfx@1.1.2.patch` makes dfx name there what made it reconnect, and `skills/diagnose/SKILL.md` says what each
- * name means. The reason is dfx's and the code is the socket's: a 3000 close that the other end never answers ends as
- * 1006, and keeps the reason dfx closed it for.
+ * name means. dfx's own `reconnecting` names nothing, so it is `unknown` too. The reason is dfx's and the code is the
+ * socket's: a 3000 close that the other end never answers ends as 1006, and keeps the reason dfx closed it for.
  */
 const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
   Layer.effect(
@@ -59,7 +59,7 @@ const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
         const close = socket.close.bind(socket)
         socket.close = (code, reason) => {
           closedByChad = true
-          closeReason ??= reason
+          if (reason !== "reconnecting") closeReason ??= reason
           close(code, reason)
         }
         socket.addEventListener(
