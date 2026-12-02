@@ -1,0 +1,52 @@
+diff --git a/dist/AgentExecutor.d.ts b/dist/AgentExecutor.d.ts
+index f32e604d0804e7173bed7b50f1cc3659fbe8bd19..3cdd8c948146ccc786084de4377cfc2ee943c620 100644
+--- a/dist/AgentExecutor.d.ts
++++ b/dist/AgentExecutor.d.ts
+@@ -254,7 +254,7 @@ export interface LocalOptions<Toolkit extends Toolkit.Any = never> {
+      */
+     readonly excludeTools?: ReadonlyArray<ExcludableTool> | undefined;
+ }
+-type LocalServices<Toolkit> = ToolkitRenderer | FileSystem.FileSystem | Path.Path | Tool.HandlersFor<typeof AgentTools.tools> | Exclude<Toolkit extends Toolkit.Toolkit<infer T> ? Tool.HandlersFor<T> | Tool.HandlerServices<T[keyof T]> : never, CurrentDirectory | DirectoryChanger | AgentTaskExecutor | TaskCompleter | ImageAttacher>;
++type LocalServices<Toolkit> = Scope.Scope | ToolkitRenderer | FileSystem.FileSystem | Path.Path | Tool.HandlersFor<typeof AgentTools.tools> | Exclude<Toolkit extends Toolkit.Toolkit<infer T> ? Tool.HandlersFor<T> | Tool.HandlerServices<T[keyof T]> : never, CurrentDirectory | DirectoryChanger | AgentTaskExecutor | TaskCompleter | ImageAttacher>;
+ /**
+  * @since 1.0.0
+  * @category Constructors
+diff --git a/dist/AgentExecutor.js b/dist/AgentExecutor.js
+index e366b471effdc38ce3f7f2b30c4ce06c7c448f38..c49df8ad702f12d3879f975349b499e478f99607 100644
+--- a/dist/AgentExecutor.js
++++ b/dist/AgentExecutor.js
+@@ -206,7 +206,8 @@ const makeLocalWith = Effect.fnUntraced(function* (options) {
+         });
+     });
+     if (typeof process !== "undefined") {
+-        process.on("uncaughtException", () => { });
++        const onUncaughtException = () => { };
++        yield* Effect.acquireRelease(Effect.sync(() => process.on("uncaughtException", onUncaughtException)), () => Effect.sync(() => process.off("uncaughtException", onUncaughtException)));
+     }
+     const execute = Effect.fnUntraced(function* (opts, onChange) {
+         const output = yield* Queue.unbounded();
+diff --git a/src/AgentExecutor.ts b/src/AgentExecutor.ts
+index d5c700e0926a511ac7e4bdebf4587c1f00fcf176..98e035c104031e62935e45941384faf0eea03561 100644
+--- a/src/AgentExecutor.ts
++++ b/src/AgentExecutor.ts
+@@ -321,6 +321,7 @@ export interface LocalOptions<Toolkit extends Toolkit.Any = never> {
+ }
+ 
+ type LocalServices<Toolkit> =
++  | Scope.Scope
+   | ToolkitRenderer
+   | FileSystem.FileSystem
+   | Path.Path
+@@ -487,7 +488,11 @@ const makeLocalWith = Effect.fnUntraced(function* <
+   })
+ 
+   if (typeof process !== "undefined") {
+-    process.on("uncaughtException", () => {})
++    const onUncaughtException = () => {}
++    yield* Effect.acquireRelease(
++      Effect.sync(() => process.on("uncaughtException", onUncaughtException)),
++      () => Effect.sync(() => process.off("uncaughtException", onUncaughtException)),
++    )
+   }
+ 
+   const execute = Effect.fnUntraced(function* (
