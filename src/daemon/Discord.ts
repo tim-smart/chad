@@ -38,40 +38,13 @@ export const closedForGood: ReadonlyArray<number> = [
 ]
 
 /**
- * What made dfx drop the gateway, as dfx names it in the close reason at the point it decides to reconnect. dfx 1.1.2
- * gives no reason, and `patches/dfx@1.1.2.patch` adds one.
- *
- * - `reconnect-requested`: Discord sent Reconnect (opcode 7).
- * - `invalid-session`, `invalid-session-resumable`: Discord sent Invalid Session (opcode 9), and whether the session
- *   may be resumed.
- * - `heartbeat-unacked`: the next heartbeat was due before dfx handled the ACK of the last one.
- * - `hello-timeout`: dfx had not handled a HELLO 30 seconds after the dial.
- * - `handshake-timeout`: dfx had not finished handling `READY` or `RESUMED` 30 seconds after it sent IDENTIFY or
- *   RESUME. Discord may not have answered, the send may have failed, since dfx logs a failed socket write at debug
- *   and carries on, or the dispatch hook or the save of the shard state may have been slow.
- * - `handshake-failed`: an error reached dfx's handshake recovery while it read the stored session or waited on its
- *   send rate limit. dfx logs it just before. A failed socket write does not get here.
- * - `payload-failed`: handling a payload failed, such as the dispatch hook or the shard state's save. dfx logs it just
- *   before.
- *
- * The reason is dfx's and the code is the socket's. A 3000 close that the other end never answers ends as 1006, and
- * keeps the reason dfx closed it for.
- */
-const reconnectReasons: ReadonlyArray<string> = [
-  "reconnect-requested",
-  "invalid-session",
-  "invalid-session-resumable",
-  "heartbeat-unacked",
-  "hello-timeout",
-  "handshake-timeout",
-  "handshake-failed",
-  "payload-failed",
-]
-
-/**
  * The WebSocket constructor the gateway dials with. dfx reconnects whatever the close code and tells nobody, so this
- * is where chad sees a close: it logs each one, with the reason dfx gave when it closed the socket itself, or
- * `unknown`, and completes `refused` with the code of one that is for good.
+ * is where chad sees a close: it logs each one, and completes `refused` with the code of one that is for good.
+ *
+ * The `reason` it logs is the close reason dfx gave when it closed the socket itself, or `unknown`.
+ * `patches/dfx@1.1.2.patch` makes dfx name there what made it reconnect, and `skills/diagnose/SKILL.md` says what each
+ * name means. The reason is dfx's and the code is the socket's: a 3000 close that the other end never answers ends as
+ * 1006, and keeps the reason dfx closed it for.
  */
 const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
   Layer.effect(
@@ -82,12 +55,11 @@ const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
       return (url, protocols) => {
         const socket = make(url, protocols)
         let closedByChad = false
-        let reconnectReason = "unknown"
+        let closeReason: string | undefined
         const close = socket.close.bind(socket)
         socket.close = (code, reason) => {
           closedByChad = true
-          if (reason !== undefined && reconnectReasons.includes(reason))
-            reconnectReason = reason
+          closeReason ??= reason
           close(code, reason)
         }
         socket.addEventListener(
@@ -101,7 +73,7 @@ const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
                   connection: connection.name,
                   code,
                   by: closedByChad ? "chad" : "discord",
-                  reason: reconnectReason,
+                  reason: closeReason ?? "unknown",
                 })
                 if (!forGood) return
                 yield* Logger.event(
