@@ -1,24 +1,3 @@
-# effect and every @effect/* package come from one snapshot of the effect PR, as tarballs under vendor/.
-# vendor/manifest.json names the commit.
-# Moving to released versions is this catalog and the overrides, nothing else.
-catalog:
-  effect: file:vendor/effect.tgz
-  "@effect/ai-openai": file:vendor/effect-ai-openai.tgz
-  "@effect/ai-openai-compat": file:vendor/effect-ai-openai-compat.tgz
-  "@effect/chat-discord": file:vendor/effect-chat-discord.tgz
-  "@effect/platform-node": file:vendor/effect-platform-node.tgz
-  "@effect/platform-node-shared": file:vendor/effect-platform-node-shared.tgz
-  "@effect/sql-sqlite-node": file:vendor/effect-sql-sqlite-node.tgz
-  "@effect/vitest": file:vendor/effect-vitest.tgz
-
-# The snapshot's @effect/platform-node names @effect/platform-node-shared by a pkg.pr.new URL.
-# Each such edge is redirected to the tarball here.
-overrides:
-  effect: "catalog:"
-  "@effect/platform-node-shared": "catalog:"
-
-blockExoticSubdeps: false
-
 # pnpm 12 links node_modules into a store outside the project by default. The image copies
 # /opt/chad from the build stage, so the packages have to sit inside it.
 enableGlobalVirtualStore: false
@@ -38,9 +17,19 @@ ignoredOptionalDependencies:
   - "@anthropic-ai/claude-agent-sdk-win32-x64"
   - "@anthropic-ai/claude-agent-sdk-win32-arm64"
 
+# Each pin here was newer than pnpm's minimum release age when it was taken. An entry can go once its version is older
+# than that.
 minimumReleaseAgeExclude:
-  - clanka@0.29.0
+  - clanka@0.29.2
   - dfx@1.1.2
+  - "effect@4.2.0"
+  - "@effect/ai-openai@4.2.0"
+  - "@effect/ai-openai-compat@4.2.0"
+  - "@effect/chat-discord@4.2.0"
+  - "@effect/platform-node@4.2.0"
+  - "@effect/platform-node-shared@4.2.0"
+  - "@effect/sql-sqlite-node@4.2.0"
+  - "@effect/vitest@4.2.0"
 
 # dfx 1.1.2 closes the gateway with the same reason for every reconnect. The patch names the trigger in the close
 # reason, for chad's `chat.disconnected` line. Drop it once dfx does this itself.
