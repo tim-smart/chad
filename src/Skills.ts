@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto"
 import { dirname, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { Effect, FileSystem, Option, Result, Schema } from "effect"
+import { Effect, FileSystem, Option, Schema } from "effect"
 import { Yaml } from "effect/encoding"
 import * as Messages from "./Messages.ts"
 
@@ -65,14 +65,10 @@ const filled = (value: unknown) =>
  * the directory's. As a name is its directory's, two skills never share one.
  */
 export const parse = (dir: string, text: string): Skill | Bad => {
-  const match = frontMatter.exec(text)
-  const fields =
-    match === null
-      ? Option.none()
-      : Option.flatMap(
-          Result.getSuccess(Yaml.parse(match[1]!)),
-          Schema.decodeUnknownOption(Fields),
-        )
+  const fields = Option.fromNullOr(frontMatter.exec(text)).pipe(
+    Option.flatMap((match) => Option.getSuccess(Yaml.parse(match[1]!))),
+    Option.flatMap(Schema.decodeUnknownOption(Fields)),
+  )
   if (Option.isNone(fields)) {
     return { name: dir, problem: Messages.skillProblems.noFrontMatter(dir) }
   }

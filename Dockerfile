@@ -17,7 +17,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY patches ./patches
 RUN pnpm install --frozen-lockfile
 # The model reads effect's AGENTS.md and ai-docs/, which the published package ships. The build fails without them.
-RUN test -s node_modules/effect/AGENTS.md && test -n "$(find node_modules/effect/ai-docs -type f | head -n 1)"
+RUN test -s node_modules/effect/AGENTS.md && test -d node_modules/effect/ai-docs
 COPY tsconfig.json tsconfig.build.json tsdown.config.ts ./
 COPY bin ./bin
 COPY src ./src

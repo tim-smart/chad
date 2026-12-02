@@ -1,12 +1,3 @@
-catalog:
-  effect: 4.2.0
-  "@effect/ai-openai": 4.2.0
-  "@effect/ai-openai-compat": 4.2.0
-  "@effect/chat-discord": 4.2.0
-  "@effect/platform-node": 4.2.0
-  "@effect/sql-sqlite-node": 4.2.0
-  "@effect/vitest": 4.2.0
-
 # pnpm 12 links node_modules into a store outside the project by default. The image copies
 # /opt/chad from the build stage, so the packages have to sit inside it.
 enableGlobalVirtualStore: false
@@ -26,10 +17,10 @@ ignoredOptionalDependencies:
   - "@anthropic-ai/claude-agent-sdk-win32-x64"
   - "@anthropic-ai/claude-agent-sdk-win32-arm64"
 
-# Each pin here was newer than pnpm's minimum release age when it was taken. effect 4.2.0 came out the day chad moved
-# to it.
+# Each pin here was newer than pnpm's minimum release age when it was taken. An entry can go once its version is older
+# than that.
 minimumReleaseAgeExclude:
-  - clanka@0.29.0
+  - clanka@0.29.2
   - dfx@1.1.2
   - "effect@4.2.0"
   - "@effect/ai-openai@4.2.0"
