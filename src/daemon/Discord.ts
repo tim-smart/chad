@@ -45,10 +45,17 @@ export const closedForGood: ReadonlyArray<number> = [
  * - `invalid-session`, `invalid-session-resumable`: Discord sent Invalid Session (opcode 9), and whether the session
  *   may be resumed.
  * - `heartbeat-unacked`: the next heartbeat was due before dfx handled the ACK of the last one.
- * - `hello-timeout`: no HELLO within 30 seconds of the dial.
- * - `handshake-timeout`: no `READY` or `RESUMED` within 30 seconds of IDENTIFY or RESUME.
- * - `handshake-failed`: the IDENTIFY or RESUME could not be sent.
- * - `payload-failed`: handling a payload failed, such as the dispatch hook or the shard state's save.
+ * - `hello-timeout`: dfx had not handled a HELLO 30 seconds after the dial.
+ * - `handshake-timeout`: dfx had not finished handling `READY` or `RESUMED` 30 seconds after it sent IDENTIFY or
+ *   RESUME. Discord may not have answered, the send may have failed, since dfx logs a failed socket write at debug
+ *   and carries on, or the dispatch hook or the save of the shard state may have been slow.
+ * - `handshake-failed`: an error reached dfx's handshake recovery while it read the stored session or waited on its
+ *   send rate limit. dfx logs it just before. A failed socket write does not get here.
+ * - `payload-failed`: handling a payload failed, such as the dispatch hook or the shard state's save. dfx logs it just
+ *   before.
+ *
+ * The reason is dfx's and the code is the socket's. A 3000 close that the other end never answers ends as 1006, and
+ * keeps the reason dfx closed it for.
  */
 const reconnectReasons: ReadonlyArray<string> = [
   "reconnect-requested",
