@@ -15,6 +15,7 @@ RUN npm install -g --no-audit --no-fund pnpm@12.9.0
 WORKDIR /opt/chad
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY vendor ./vendor
+COPY patches ./patches
 RUN pnpm install --frozen-lockfile
 # effect's AGENTS.md and ai-docs/ come with the vendored snapshot. When a snapshot lacks either, this takes effect's
 # source at the commit vendor/manifest.json names and runs the step of effect's build that puts both into each

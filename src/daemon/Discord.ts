@@ -40,6 +40,11 @@ export const closedForGood: ReadonlyArray<number> = [
 /**
  * The WebSocket constructor the gateway dials with. dfx reconnects whatever the close code and tells nobody, so this
  * is where chad sees a close: it logs each one, and completes `refused` with the code of one that is for good.
+ *
+ * The `reason` it logs is the close reason dfx gave when it closed the socket itself, or `unknown`.
+ * `patches/dfx@1.1.2.patch` makes dfx name there what made it reconnect, and `skills/diagnose/SKILL.md` says what each
+ * name means. dfx's own `reconnecting` names nothing, so it is `unknown` too. The reason is dfx's and the code is the
+ * socket's: a 3000 close that the other end never answers ends as 1006, and keeps the reason dfx closed it for.
  */
 const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
   Layer.effect(
@@ -50,9 +55,11 @@ const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
       return (url, protocols) => {
         const socket = make(url, protocols)
         let closedByChad = false
+        let closeReason: string | undefined
         const close = socket.close.bind(socket)
         socket.close = (code, reason) => {
           closedByChad = true
+          if (reason !== "reconnecting") closeReason ??= reason
           close(code, reason)
         }
         socket.addEventListener(
@@ -66,6 +73,7 @@ const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
                   connection: connection.name,
                   code,
                   by: closedByChad ? "chad" : "discord",
+                  reason: closeReason ?? "unknown",
                 })
                 if (!forGood) return
                 yield* Logger.event(
