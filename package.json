@@ -40,7 +40,6 @@
     "check": "pnpm build && tsc --noEmit && oxlint && prettier --check .",
     "test": "node scripts/local.ts",
     "test:image": "node scripts/image.ts",
-    "vendor": "node scripts/vendor.ts",
     "prepare": "effect-tsgo patch --typescript --no-oxlint"
   },
   "dependencies": {

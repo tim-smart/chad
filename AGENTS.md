@@ -6,7 +6,7 @@ with the code they describe.
 
 ## Code
 
-- Read `node_modules/effect/AGENTS.md` before writing Effect code. It is how Effect is written in the version chad pins. If the installed package does not ship the file, read it from the effect repo at the commit the manifest under [`vendor/`](./vendor/) names.
+- Read `node_modules/effect/AGENTS.md` before writing Effect code. It is how Effect is written in the version chad pins.
 - Code under [`src/`](./src/) reads and writes files through Effect's `FileSystem` service, never through `node:fs`. A failed call is then a `PlatformError` in the error channel, and [`src/Errno.ts`](./src/Errno.ts) gives its errno code. The exceptions are the log file's appender, because a `Logger` writes synchronously, [`src/Version.ts`](./src/Version.ts), which reads at module load, the `existsSync` in front of a `node:sqlite` open, and a call `FileSystem` does not have, such as `statfs`. Tests and [`scripts/`](./scripts/) may use `node:fs`.
 - Run every command through the repo's own [`flake.nix`](./flake.nix): `nix develop -c pnpm install`, and the same for every later command. If you need a new tool, add it to the flake.
 - The repo uses oxlint and prettier, and the type-check is `tsc`. The gate runs all three.

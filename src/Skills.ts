@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto"
 import { dirname, join, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { Effect, FileSystem, Schema } from "effect"
+import { Effect, FileSystem, Option, Result, Schema } from "effect"
 import { Yaml } from "effect/encoding"
 import * as Messages from "./Messages.ts"
 
@@ -66,15 +66,14 @@ const filled = (value: unknown) =>
  */
 export const parse = (dir: string, text: string): Skill | Bad => {
   const match = frontMatter.exec(text)
-  const fields = (() => {
-    if (match === null) return undefined
-    try {
-      return Schema.decodeUnknownOption(Fields)(Yaml.parse(match[1]!))
-    } catch {
-      return undefined
-    }
-  })()
-  if (fields === undefined || fields._tag === "None") {
+  const fields =
+    match === null
+      ? Option.none()
+      : Option.flatMap(
+          Result.getSuccess(Yaml.parse(match[1]!)),
+          Schema.decodeUnknownOption(Fields),
+        )
+  if (Option.isNone(fields)) {
     return { name: dir, problem: Messages.skillProblems.noFrontMatter(dir) }
   }
   const name = filled(fields.value.name)

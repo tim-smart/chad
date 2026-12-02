@@ -123,7 +123,8 @@ export const layer = (
         return ChildProcessSpawner.make((command) => inner.spawn(add(command)))
       }
       // A child's redactors are made as it is spawned, so they mask what the session held then. Its errors go through
-      // one of their own: the spawn's, the exit code's, a kill's and those of its streams, a signal's exit included.
+      // one of their own: the spawn's, the exit code's and status's, a kill's and those of its streams, a signal's exit
+      // included.
       return ChildProcessSpawner.make((command) =>
         Effect.suspend(() => {
           const errors = redactor()
@@ -140,6 +141,7 @@ export const layer = (
               ChildProcessSpawner.makeHandle({
                 pid: handle.pid,
                 exitCode: Effect.mapError(handle.exitCode, clean),
+                exitStatus: Effect.mapError(handle.exitStatus, clean),
                 isRunning: Effect.mapError(handle.isRunning, clean),
                 kill: (options) => Effect.mapError(handle.kill(options), clean),
                 stdin: Sink.mapError(handle.stdin, clean),

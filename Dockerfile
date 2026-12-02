@@ -14,43 +14,10 @@ FROM ${NODE} AS build
 RUN npm install -g --no-audit --no-fund pnpm@12.9.0
 WORKDIR /opt/chad
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
-COPY vendor ./vendor
 COPY patches ./patches
 RUN pnpm install --frozen-lockfile
-# effect's AGENTS.md and ai-docs/ come with the vendored snapshot. When a snapshot lacks either, this takes effect's
-# source at the commit vendor/manifest.json names and runs the step of effect's build that puts both into each
-# package before a publish. It never reads another published version, and it fails when either is still missing.
-COPY <<'EOF' /opt/effect-docs.sh
-set -eu
-package=/opt/chad/node_modules/effect
-present() {
-  test -s "$package/AGENTS.md" && test -n "$(find "$package/ai-docs" -type f 2>/dev/null | head -n 1)"
-}
-if ! present; then
-  manifest=/opt/chad/vendor/manifest.json
-  repository=$(node -p 'require(process.argv[1]).repository' "$manifest")
-  commit=$(node -p 'require(process.argv[1]).commit' "$manifest")
-  work=$(mktemp -d)
-  node --input-type=module -e '
-    const [url, file] = process.argv.slice(1)
-    const response = await fetch(url)
-    if (!response.ok) throw new Error(url + " answered " + response.status)
-    await (await import("node:fs/promises")).writeFile(file, response.body)
-  ' "https://codeload.github.com/$repository/tar.gz/$commit" "$work/effect.tgz"
-  mkdir "$work/effect"
-  tar -xzf "$work/effect.tgz" -C "$work/effect" --strip-components=1
-  # The step imports glob and nothing else that is not part of Node. It resolves from the directory above the source.
-  glob=$(node -p 'require(process.argv[1]).devDependencies.glob' "$work/effect/package.json")
-  npm install --prefix "$work" --no-audit --no-fund --no-save "glob@$glob"
-  (cd "$work/effect" && node scripts/copy-ai-docs.mjs)
-  rm -rf "$package/AGENTS.md" "$package/ai-docs"
-  cp "$work/effect/packages/effect/AGENTS.md" "$package/AGENTS.md"
-  cp -R "$work/effect/packages/effect/ai-docs" "$package/ai-docs"
-  rm -rf "$work"
-fi
-present
-EOF
-RUN sh /opt/effect-docs.sh
+# The model reads effect's AGENTS.md and ai-docs/, which the published package ships. The build fails without them.
+RUN test -s node_modules/effect/AGENTS.md && test -n "$(find node_modules/effect/ai-docs -type f | head -n 1)"
 COPY tsconfig.json tsconfig.build.json tsdown.config.ts ./
 COPY bin ./bin
 COPY src ./src

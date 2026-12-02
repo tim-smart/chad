@@ -165,27 +165,26 @@ settings:
 catalogs:
   default:
     '@effect/ai-openai':
-      specifier: file:vendor/effect-ai-openai.tgz
-      version: file:vendor/effect-ai-openai.tgz
+      specifier: 4.2.0
+      version: 4.2.0
     '@effect/ai-openai-compat':
-      specifier: file:vendor/effect-ai-openai-compat.tgz
-      version: file:vendor/effect-ai-openai-compat.tgz
+      specifier: 4.2.0
+      version: 4.2.0
     '@effect/chat-discord':
-      specifier: file:vendor/effect-chat-discord.tgz
-      version: file:vendor/effect-chat-discord.tgz
+      specifier: 4.2.0
+      version: 4.2.0
     '@effect/platform-node':
-      specifier: file:vendor/effect-platform-node.tgz
-      version: file:vendor/effect-platform-node.tgz
+      specifier: 4.2.0
+      version: 4.2.0
     '@effect/sql-sqlite-node':
-      specifier: file:vendor/effect-sql-sqlite-node.tgz
-      version: file:vendor/effect-sql-sqlite-node.tgz
+      specifier: 4.2.0
+      version: 4.2.0
     '@effect/vitest':
-      specifier: file:vendor/effect-vitest.tgz
-      version: file:vendor/effect-vitest.tgz
-
-overrides:
-  effect: file:vendor/effect.tgz
-  '@effect/platform-node-shared': file:vendor/effect-platform-node-shared.tgz
+      specifier: 4.2.0
+      version: 4.2.0
+    effect:
+      specifier: 4.2.0
+      version: 4.2.0
 
 patchedDependencies:
   dfx@1.1.2: 76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882
@@ -196,31 +195,31 @@ importers:
     dependencies:
       '@effect/ai-openai':
         specifier: 'catalog:'
-        version: file:vendor/effect-ai-openai.tgz(effect@file:vendor/effect.tgz)
+        version: 4.2.0(effect@4.2.0)
       '@effect/ai-openai-compat':
         specifier: 'catalog:'
-        version: file:vendor/effect-ai-openai-compat.tgz(effect@file:vendor/effect.tgz)
+        version: 4.2.0(effect@4.2.0)
       '@effect/chat-discord':
         specifier: 'catalog:'
-        version: file:vendor/effect-chat-discord.tgz(dfx@1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@file:vendor/effect.tgz))(effect@file:vendor/effect.tgz)
+        version: 4.2.0(dfx@1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@4.2.0))(effect@4.2.0)
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: file:vendor/effect-platform-node.tgz(effect@file:vendor/effect.tgz)(redis@6.3.1(@opentelemetry/api@1.10.0))
+        version: 4.2.0(effect@4.2.0)(redis@6.3.1(@opentelemetry/api@1.10.0))
       '@effect/sql-sqlite-node':
         specifier: 'catalog:'
-        version: file:vendor/effect-sql-sqlite-node.tgz(effect@file:vendor/effect.tgz)
+        version: 4.2.0(effect@4.2.0)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@4.6.7)
       clanka:
         specifier: 0.29.0
-        version: 0.29.0(@anthropic-ai/sdk@1.8.0(zod@4.6.7))(@effect/ai-openai-compat@file:vendor/effect-ai-openai-compat.tgz(effect@file:vendor/effect.tgz))(@effect/ai-openai@file:vendor/effect-ai-openai.tgz(effect@file:vendor/effect.tgz))(@effect/platform-node@file:vendor/effect-platform-node.tgz(effect@file:vendor/effect.tgz)(redis@6.3.1(@opentelemetry/api@1.10.0)))(effect@file:vendor/effect.tgz)(zod@4.6.7)
+        version: 0.29.0(@anthropic-ai/sdk@1.8.0(zod@4.6.7))(@effect/ai-openai-compat@4.2.0(effect@4.2.0))(@effect/ai-openai@4.2.0(effect@4.2.0))(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.1(@opentelemetry/api@1.10.0)))(effect@4.2.0)(zod@4.6.7)
       dfx:
         specifier: 1.1.2
-        version: 1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@file:vendor/effect.tgz)
+        version: 1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@4.2.0)
       effect:
-        specifier: file:vendor/effect.tgz
-        version: file:vendor/effect.tgz
+        specifier: 'catalog:'
+        version: 4.2.0
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -239,7 +238,7 @@ importers:
         version: 0.70.0
       '@effect/vitest':
         specifier: 'catalog:'
-        version: file:vendor/effect-vitest.tgz(effect@file:vendor/effect.tgz)(vitest@5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1)))
+        version: 4.2.0(effect@4.2.0)(vitest@5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1)))
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
@@ -282,45 +281,39 @@ packages:
     resolution: {integrity: sha512-Y5tqevQaUAZhhj82BpYMNC1ssvLQTVAfwKdm8iy8qwmhvC2/CpcAu8OC+QEtjM7pMk7knx83u1Qj8gzkicyelw==}
     engines: {node: '>=6.9.0'}
 
-  '@effect/ai-openai-compat@file:vendor/effect-ai-openai-compat.tgz':
-    resolution: {integrity: sha512-19qjeH/M1lleQJC7YexaJMeBbKmQA94x7WeDVCZ2caUgt3F/qtjD/6wJZD0jLAy5k6nwmXqD3spCB2NWYhgLvg==, tarball: file:vendor/effect-ai-openai-compat.tgz}
-    version: 4.1.4
+  '@effect/ai-openai-compat@4.2.0':
+    resolution: {integrity: sha512-jXN72dzG3IeKqzpxEz5Ruu/zLSbd3bRWYWp+UA0OLDvVWL/C+JHEJyncs4eILOKxxb/Qz2jOWNPPL//r9ElbPQ==}
     peerDependencies:
-      effect: ^4.1.4
+      effect: ^4.2.0
 
-  '@effect/ai-openai@file:vendor/effect-ai-openai.tgz':
-    resolution: {integrity: sha512-TlAD//irdOwWwuXTWiKpmGCpIR28E5c15AQ3Ee9dx02bb6z4QH6rfnKazVsyMdJS+xLQa0Kn8b2rCPqjOfW5Uw==, tarball: file:vendor/effect-ai-openai.tgz}
-    version: 4.1.4
+  '@effect/ai-openai@4.2.0':
+    resolution: {integrity: sha512-kEszw92gQGcPhbRAFfaFuy59fJTxs8SNop6txNZE2aJ0uC2CWYF8pNSnrjc4IxZV394XGzRtj8WTUEuKKQQyhw==}
     peerDependencies:
-      effect: ^4.1.4
+      effect: ^4.2.0
 
-  '@effect/chat-discord@file:vendor/effect-chat-discord.tgz':
-    resolution: {integrity: sha512-jA3H1IAsZ7mWG00ByLKuoEDgH9va4tBvUe/i3YYxjeHQ/GVa38209WcJJ3oKZH0SBQxozmTTMmcfV5f2RZjZ5g==, tarball: file:vendor/effect-chat-discord.tgz}
-    version: 4.1.4
+  '@effect/chat-discord@4.2.0':
+    resolution: {integrity: sha512-ap9ScDUpKFpJEeqpKBvr6+XIBdBfoQUrOyTyW5AuyhN/NIOndISNbB9RpKY1nOeKu4ijWosnjkq1GCKgY9Q4/w==}
     peerDependencies:
-      dfx: ^1.1.1
-      effect: ^4.1.4
+      dfx: ^1.1.2
+      effect: ^4.2.0
 
-  '@effect/platform-node-shared@file:vendor/effect-platform-node-shared.tgz':
-    resolution: {integrity: sha512-koJ/J/Hk4RoY2AfDR5rxsfcQs1G28SVqKjSdSRr8d/wuA4GF8b+AibBBO/klsY3agHGnV/P1t3XxwbvIv6XNow==, tarball: file:vendor/effect-platform-node-shared.tgz}
-    version: 4.1.4
+  '@effect/platform-node-shared@4.2.0':
+    resolution: {integrity: sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.1.4
+      effect: ^4.2.0
 
-  '@effect/platform-node@file:vendor/effect-platform-node.tgz':
-    resolution: {integrity: sha512-2NKWeTIroMsJnoO2QLFqnc65S+O8V/jCnF1P7Px6IP90R1OvSeNrNapi8mK4vG+eMzfDfyRWQEQ2t6hcJR0TAQ==, tarball: file:vendor/effect-platform-node.tgz}
-    version: 4.1.4
+  '@effect/platform-node@4.2.0':
+    resolution: {integrity: sha512-WkG7WrPHMqwt4qEZJ7areQD3jrCqErPsfcwpi/qqgC2aw5ylkIf5iabNxKxzVyyqkkrM6Dmp5BKwZZ+9SXQKHw==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.1.4
+      effect: ^4.2.0
       redis: '>=5.1.0 <7.0.0'
 
-  '@effect/sql-sqlite-node@file:vendor/effect-sql-sqlite-node.tgz':
-    resolution: {integrity: sha512-RDNM/MPI4eFWGfoN5AGHLDe8Mwy7pEitVmmaJKGcMotvvr79Ld9cVhtoqHWNzbm993FGLGmnuDQ9IA/3Tg3p6A==, tarball: file:vendor/effect-sql-sqlite-node.tgz}
-    version: 4.1.4
+  '@effect/sql-sqlite-node@4.2.0':
+    resolution: {integrity: sha512-nfhXkslZZESO7jrLhMCxkZLcY1ebfzOsfUL/Jv0Us9Vctw/qmSGhHEuV2ZfZqJzogHpdDnACa2berUdblZdOMw==}
     peerDependencies:
-      effect: ^4.1.4
+      effect: ^4.2.0
 
   '@effect/tsgo-darwin-arm64@0.70.0':
     resolution: {integrity: sha512-U4mT3LGxxFy6pgypLn8Syv7KKdFpbm5+RMNRimgPZkRyiuQRlk5K2REqKcHti3WtVmTLzdUrqWvd0X8xLIyC9A==}
@@ -361,11 +354,10 @@ packages:
     resolution: {integrity: sha512-kZwLZaAT4of8wu1sTRnk2IZpbjHGQSBKGvfw+nYw2iuvJlkIS0BNYcwA0ohoLPRffUKUP6PY7iBW5Ag4DUxh+Q==}
     hasBin: true
 
-  '@effect/vitest@file:vendor/effect-vitest.tgz':
-    resolution: {integrity: sha512-379OMr6nrQgmXmwKxBPqOW9kiG2qJ5p7QPscsjpdNfs00AvOD00HlY2rH8h4LFzPwq3Arb4txCgM5+dCoEJH4g==, tarball: file:vendor/effect-vitest.tgz}
-    version: 4.1.4
+  '@effect/vitest@4.2.0':
+    resolution: {integrity: sha512-Aifs7PrGY+6tSYrUjHsnWsdA/DY3RmPiwom0kIbF4U7pf3KwVPe5OllrBhUTQabdFiS4+trc76rPbPEwQBWIfA==}
     peerDependencies:
-      effect: ^4.1.4
+      effect: ^4.2.0
       vitest: '>=5.0.0 <6.0.0'
 
   '@emnapi/core@2.0.0-beta.2':
@@ -1276,7 +1268,6 @@ packages:
 
   clanka@0.29.0:
     resolution: {integrity: sha512-36N+mXsyuD47YnoOPWE0G6D/Lgz1b4uIENzxRyA8lWq9ArKY4fmOdMrBZqJ58tZB8RxTBqN/is6pFC9L1nKASQ==}
-    version: 0.29.0
     hasBin: true
     peerDependencies:
       '@effect/ai-openai': ^4.0.0
@@ -1334,7 +1325,6 @@ packages:
 
   dfx@1.1.2:
     resolution: {integrity: sha512-Wb9NxAVsh+Kf9AjlNs/wdU9T+nQnilEawXwovQ90Pwjmrz8/5BGIkLMDtdY83O+JDLojcf6Igbcsv7VK59exCw==}
-    version: 1.1.2
     peerDependencies:
       effect: ^4.0.0
 
@@ -1361,9 +1351,8 @@ packages:
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
 
-  effect@file:vendor/effect.tgz:
-    resolution: {integrity: sha512-iuAGFhu41Lp2LW9xBZBoCQ6LjV6m+JYt7RMyneP09gmfjKHZvY8RtUVrvaznpMHNopVq5h45DYWZInGbwOV+tw==, tarball: file:vendor/effect.tgz}
-    version: 4.1.4
+  effect@4.2.0:
+    resolution: {integrity: sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==}
 
   empathic@2.1.0:
     resolution: {integrity: sha512-AnfC1ATldl49/cvZdLPDjBfrRNwbDO05aibiOtzQu3qtlbJtomNLhF30HEtn/7iBz50dlMECqATo3fG0LrdEgw==}
@@ -1909,8 +1898,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.12.4:
-    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+  undici@8.14.0:
+    resolution: {integrity: sha512-MqM6wqORYo0jb1WFUwFKZTFWFz6VeBMPj9op5Hq+RvlrQjISQCyLEfx5+/iqOLWC/LL1HliJ5t0NP1BgYpXeVQ==}
     engines: {node: '>=22.19.0'}
 
   unpipe@1.0.0:
@@ -2022,8 +2011,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.0:
-    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -2084,41 +2073,41 @@ snapshots:
 
   '@babel/runtime@7.29.14': {}
 
-  '@effect/ai-openai-compat@file:vendor/effect-ai-openai-compat.tgz(effect@file:vendor/effect.tgz)':
+  '@effect/ai-openai-compat@4.2.0(effect@4.2.0)':
     dependencies:
-      effect: file:vendor/effect.tgz
+      effect: 4.2.0
 
-  '@effect/ai-openai@file:vendor/effect-ai-openai.tgz(effect@file:vendor/effect.tgz)':
+  '@effect/ai-openai@4.2.0(effect@4.2.0)':
     dependencies:
-      effect: file:vendor/effect.tgz
+      effect: 4.2.0
 
-  '@effect/chat-discord@file:vendor/effect-chat-discord.tgz(dfx@1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@file:vendor/effect.tgz))(effect@file:vendor/effect.tgz)':
+  '@effect/chat-discord@4.2.0(dfx@1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@4.2.0))(effect@4.2.0)':
     dependencies:
-      dfx: 1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@file:vendor/effect.tgz)
-      effect: file:vendor/effect.tgz
+      dfx: 1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@4.2.0)
+      effect: 4.2.0
 
-  '@effect/platform-node-shared@file:vendor/effect-platform-node-shared.tgz(effect@file:vendor/effect.tgz)':
+  '@effect/platform-node-shared@4.2.0(effect@4.2.0)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: file:vendor/effect.tgz
-      ws: 8.23.0
+      effect: 4.2.0
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@file:vendor/effect-platform-node.tgz(effect@file:vendor/effect.tgz)(redis@6.3.1(@opentelemetry/api@1.10.0))':
+  '@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.1(@opentelemetry/api@1.10.0))':
     dependencies:
-      '@effect/platform-node-shared': file:vendor/effect-platform-node-shared.tgz(effect@file:vendor/effect.tgz)
-      effect: file:vendor/effect.tgz
+      '@effect/platform-node-shared': 4.2.0(effect@4.2.0)
+      effect: 4.2.0
       redis: 6.3.1(@opentelemetry/api@1.10.0)
-      undici: 8.12.4
+      undici: 8.14.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/sql-sqlite-node@file:vendor/effect-sql-sqlite-node.tgz(effect@file:vendor/effect.tgz)':
+  '@effect/sql-sqlite-node@4.2.0(effect@4.2.0)':
     dependencies:
-      effect: file:vendor/effect.tgz
+      effect: 4.2.0
 
   '@effect/tsgo-darwin-arm64@0.70.0':
     optional: true
@@ -2151,9 +2140,9 @@ snapshots:
       '@effect/tsgo-win32-arm64': 0.70.0
       '@effect/tsgo-win32-x64': 0.70.0
 
-  '@effect/vitest@file:vendor/effect-vitest.tgz(effect@file:vendor/effect.tgz)(vitest@5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1)))':
+  '@effect/vitest@4.2.0(effect@4.2.0)(vitest@5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1)))':
     dependencies:
-      effect: file:vendor/effect.tgz
+      effect: 4.2.0
       vitest: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))
 
   '@emnapi/core@2.0.0-beta.2':
@@ -2762,17 +2751,17 @@ snapshots:
 
   chalk@6.0.1: {}
 
-  clanka@0.29.0(@anthropic-ai/sdk@1.8.0(zod@4.6.7))(@effect/ai-openai-compat@file:vendor/effect-ai-openai-compat.tgz(effect@file:vendor/effect.tgz))(@effect/ai-openai@file:vendor/effect-ai-openai.tgz(effect@file:vendor/effect.tgz))(@effect/platform-node@file:vendor/effect-platform-node.tgz(effect@file:vendor/effect.tgz)(redis@6.3.1(@opentelemetry/api@1.10.0)))(effect@file:vendor/effect.tgz)(zod@4.6.7):
+  clanka@0.29.0(@anthropic-ai/sdk@1.8.0(zod@4.6.7))(@effect/ai-openai-compat@4.2.0(effect@4.2.0))(@effect/ai-openai@4.2.0(effect@4.2.0))(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.3.1(@opentelemetry/api@1.10.0)))(effect@4.2.0)(zod@4.6.7):
     dependencies:
       '@anthropic-ai/claude-agent-sdk': 0.3.325(@anthropic-ai/sdk@1.8.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(zod@4.6.7)
-      '@effect/ai-openai': file:vendor/effect-ai-openai.tgz(effect@file:vendor/effect.tgz)
-      '@effect/ai-openai-compat': file:vendor/effect-ai-openai-compat.tgz(effect@file:vendor/effect.tgz)
-      '@effect/platform-node': file:vendor/effect-platform-node.tgz(effect@file:vendor/effect.tgz)(redis@6.3.1(@opentelemetry/api@1.10.0))
+      '@effect/ai-openai': 4.2.0(effect@4.2.0)
+      '@effect/ai-openai-compat': 4.2.0(effect@4.2.0)
+      '@effect/platform-node': 4.2.0(effect@4.2.0)(redis@6.3.1(@opentelemetry/api@1.10.0))
       '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
       '@silvia-odwyer/photon-node': 0.3.4
       '@vscode/ripgrep': 1.18.0
       chalk: 6.0.1
-      effect: file:vendor/effect.tgz
+      effect: 4.2.0
       turndown: 7.2.5
     transitivePeerDependencies:
       - '@anthropic-ai/sdk'
@@ -2811,10 +2800,10 @@ snapshots:
 
   detect-libc@2.1.2: {}
 
-  dfx@1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@file:vendor/effect.tgz):
+  dfx@1.1.2(patch_hash=76910c9206703cfa39003fccb57adbaaacda7b6f49d8c63934a9413218e12882)(effect@4.2.0):
     dependencies:
       discord-api-types: 0.38.59
-      effect: file:vendor/effect.tgz
+      effect: 4.2.0
     optionalDependencies:
       discord-verify: 1.2.0
 
@@ -2835,7 +2824,7 @@ snapshots:
 
   ee-first@1.1.1: {}
 
-  effect@file:vendor/effect.tgz: {}
+  effect@4.2.0: {}
 
   empathic@2.1.0: {}
 
@@ -3428,7 +3417,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.12.4: {}
+  undici@8.14.0: {}
 
   unpipe@1.0.0: {}
 
@@ -3479,7 +3468,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.23.0: {}
+  ws@8.23.1: {}
 
   yaml@2.9.1: {}
 
