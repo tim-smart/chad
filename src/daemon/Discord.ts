@@ -38,8 +38,33 @@ export const closedForGood: ReadonlyArray<number> = [
 ]
 
 /**
+ * What made dfx drop the gateway, as dfx names it in the close reason at the point it decides to reconnect. dfx 1.1.2
+ * gives no reason, and `patches/dfx@1.1.2.patch` adds one.
+ *
+ * - `reconnect-requested`: Discord sent Reconnect (opcode 7).
+ * - `invalid-session`, `invalid-session-resumable`: Discord sent Invalid Session (opcode 9), and whether the session
+ *   may be resumed.
+ * - `heartbeat-unacked`: the next heartbeat was due before dfx handled the ACK of the last one.
+ * - `hello-timeout`: no HELLO within 30 seconds of the dial.
+ * - `handshake-timeout`: no `READY` or `RESUMED` within 30 seconds of IDENTIFY or RESUME.
+ * - `handshake-failed`: the IDENTIFY or RESUME could not be sent.
+ * - `payload-failed`: handling a payload failed, such as the dispatch hook or the shard state's save.
+ */
+const reconnectReasons: ReadonlyArray<string> = [
+  "reconnect-requested",
+  "invalid-session",
+  "invalid-session-resumable",
+  "heartbeat-unacked",
+  "hello-timeout",
+  "handshake-timeout",
+  "handshake-failed",
+  "payload-failed",
+]
+
+/**
  * The WebSocket constructor the gateway dials with. dfx reconnects whatever the close code and tells nobody, so this
- * is where chad sees a close: it logs each one, and completes `refused` with the code of one that is for good.
+ * is where chad sees a close: it logs each one, with the reason dfx gave when it closed the socket itself, or
+ * `unknown`, and completes `refused` with the code of one that is for good.
  */
 const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
   Layer.effect(
@@ -50,9 +75,12 @@ const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
       return (url, protocols) => {
         const socket = make(url, protocols)
         let closedByChad = false
+        let reconnectReason = "unknown"
         const close = socket.close.bind(socket)
         socket.close = (code, reason) => {
           closedByChad = true
+          if (reason !== undefined && reconnectReasons.includes(reason))
+            reconnectReason = reason
           close(code, reason)
         }
         socket.addEventListener(
@@ -66,6 +94,7 @@ const watched = (connection: Connection, refused: Deferred.Deferred<number>) =>
                   connection: connection.name,
                   code,
                   by: closedByChad ? "chad" : "discord",
+                  reason: reconnectReason,
                 })
                 if (!forGood) return
                 yield* Logger.event(

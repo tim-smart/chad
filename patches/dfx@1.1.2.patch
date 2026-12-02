@@ -1,0 +1,137 @@
+diff --git a/dist/DiscordGateway/DiscordWS.d.ts b/dist/DiscordGateway/DiscordWS.d.ts
+index 2804241aece4f9389e40c76a89533c20d7694bb3..d142c16b02881e9e94386918c2597da3611c3a26 100644
+--- a/dist/DiscordGateway/DiscordWS.d.ts
++++ b/dist/DiscordGateway/DiscordWS.d.ts
+@@ -33,6 +33,7 @@ declare const DiscordWS_base: Context.ServiceClass<DiscordWS, "dfx/DiscordGatewa
+         readonly setUrl: (url: string) => Effect.Effect<void, never, never>;
+         readonly resetUrl: Effect.Effect<void, never, never>;
+         readonly write: (message: MessageSend) => Effect.Effect<void>;
++        readonly reconnect: (reason: string) => Effect.Effect<void>;
+     }, never, Socket.WebSocketConstructor | Scope.Scope>;
+ }>;
+ export declare class DiscordWS extends DiscordWS_base {
+diff --git a/dist/DiscordGateway/DiscordWS.js b/dist/DiscordGateway/DiscordWS.js
+index 3112dead9f5ce3bb7fb78e0f8f5e07c3851bea24..528aab337bd7badc21c5328e044e78b6f9bbabfc 100644
+--- a/dist/DiscordGateway/DiscordWS.js
++++ b/dist/DiscordGateway/DiscordWS.js
+@@ -37,18 +37,20 @@ const make = Effect.gen(function* () {
+             module: "DiscordGateway/DiscordWS",
+             channel: "outbound",
+         });
++        // closes the open socket with code 3000 and `reason` as the close reason, then dials again
++        const reconnect = (reason) => Effect.suspend(() => {
++            const current = active;
++            if (current === undefined)
++                return Effect.void;
++            active = undefined;
++            const close = current.open
++                ? Effect.catchCause(writer.write(new Socket.CloseEvent(3000, reason)), logWriteError)
++                : Effect.void;
++            return Effect.ensuring(close, Deferred.succeed(current.disconnect, void 0));
++        });
+         const write = (message) => {
+             if (message === Reconnect) {
+-                return Effect.suspend(() => {
+-                    const current = active;
+-                    if (current === undefined)
+-                        return Effect.void;
+-                    active = undefined;
+-                    const close = current.open
+-                        ? Effect.catchCause(writer.write(new Socket.CloseEvent(3000, "reconnecting")), logWriteError)
+-                        : Effect.void;
+-                    return Effect.ensuring(close, Deferred.succeed(current.disconnect, void 0));
+-                });
++                return reconnect("reconnecting");
+             }
+             return Effect.catchCause(writer.write(encoding.encode(message)), logWriteError);
+         };
+@@ -112,6 +114,7 @@ const make = Effect.gen(function* () {
+             setUrl,
+             resetUrl,
+             write,
++            reconnect,
+         };
+     }, Effect.annotateLogs({
+         module: "DiscordGateway/DiscordWS",
+diff --git a/dist/DiscordGateway/Shard.js b/dist/DiscordGateway/Shard.js
+index 32404518bb0805f94dfc12ac70c608bd547555d5..4068601856cc9ced62f6de53692fcf47acd5eae0 100644
+--- a/dist/DiscordGateway/Shard.js
++++ b/dist/DiscordGateway/Shard.js
+@@ -62,9 +62,9 @@ export const make = Effect.gen(function* () {
+         const heartbeatSend = (p) => Effect.suspend(() => {
+             if (phase === 0 /* Phase.Connecting */)
+                 return Effect.void;
+-            return p === Reconnect ? reconnect : write(p);
++            return p === Reconnect ? reconnect("heartbeat-unacked") : write(p);
+         });
+-        const reconnectFor = (attempt) => Effect.suspend(() => currentAttempt === attempt ? reconnect : Effect.void);
++        const reconnectFor = (attempt, reason) => Effect.suspend(() => currentAttempt === attempt ? reconnect(reason) : Effect.void);
+         const resumeFor = (attempt) => Effect.suspend(() => currentAttempt === attempt
+             ? Effect.andThen(FiberHandle.clear(reconnectHandle), setPhase(2 /* Phase.Connected */))
+             : Effect.void);
+@@ -73,22 +73,23 @@ export const make = Effect.gen(function* () {
+         // and reconnects if HELLO doesn't arrive within 30s
+         const onConnecting = (attempt) => Effect.suspend(() => {
+             currentAttempt = attempt;
+-            return Effect.andThen(setPhase(0 /* Phase.Connecting */), Effect.asVoid(FiberHandle.run(reconnectHandle, Effect.delay(reconnectFor(attempt), 30_000))));
++            return Effect.andThen(setPhase(0 /* Phase.Connecting */), Effect.asVoid(FiberHandle.run(reconnectHandle, Effect.delay(reconnectFor(attempt, "hello-timeout"), 30_000))));
+         });
+         const socket = yield* dws.connect({ onConnecting });
+         const write = (p) => Effect.andThen(limiter.maybeWait("dfx.shard.send", Duration.minutes(1), 120), socket.write(p));
+         // doesn't clear `reconnectHandle`, so the handshake fiber can use it
+         // without interrupting itself
+-        const reconnect = Effect.andThen(setPhase(0 /* Phase.Connecting */), socket.write(Reconnect));
++        // `reason` names the trigger, and goes out as the close reason
++        const reconnect = (reason) => Effect.andThen(setPhase(0 /* Phase.Connecting */), socket.reconnect(reason));
+         // backs off the next handshake, then drops the connection
+-        const recover = (failed, id) => (cause) => Cause.hasInterruptsOnly(cause)
++        const recover = (failed, reason, id) => (cause) => Cause.hasInterruptsOnly(cause)
+             ? Effect.failCause(cause)
+             : Effect.gen(function* () {
+                 failures++;
+                 const delay = retryDelay(failures);
+                 retryAt = (yield* Clock.currentTimeMillis) + delay;
+                 yield* Effect.logError(`${failed}, reconnecting and waiting ${delay}ms before the handshake`, cause);
+-                yield* reconnectFor(id);
++                yield* reconnectFor(id, reason);
+             });
+         const hellos = yield* Effect.acquireRelease(Queue.make(), Queue.shutdown);
+         const acks = yield* Effect.acquireRelease(Queue.make(), Queue.shutdown);
+@@ -111,8 +112,8 @@ export const make = Effect.gen(function* () {
+                 return;
+             yield* write(yield* identify);
+             yield* Deferred.succeed(sent, true);
+-            yield* Effect.delay(reconnectFor(attempt), 30_000);
+-        }).pipe(Effect.ensuring(Deferred.succeed(sent, false)), Effect.catchCause(recover("Failed to send the handshake", attempt)));
++            yield* Effect.delay(reconnectFor(attempt, "handshake-timeout"), 30_000);
++        }).pipe(Effect.ensuring(Deferred.succeed(sent, false)), Effect.catchCause(recover("Failed to send the handshake", "handshake-failed", attempt)));
+         // uninterruptible, so a shutdown after the hook completes still stores
+         // the sequence and the dispatch is not replayed
+         const commit = (state) => Effect.uninterruptible(Effect.suspend(() => {
+@@ -159,7 +160,7 @@ export const make = Effect.gen(function* () {
+                         yield* stateStore.clear;
+                         yield* socket.resetUrl;
+                     }
+-                    yield* reconnectFor(attempt);
++                    yield* reconnectFor(attempt, p.d ? "invalid-session-resumable" : "invalid-session");
+                     return;
+                 }
+                 case Discord.GatewayOpcodes.Dispatch: {
+@@ -184,7 +185,7 @@ export const make = Effect.gen(function* () {
+                     return;
+                 }
+                 case Discord.GatewayOpcodes.Reconnect: {
+-                    yield* reconnectFor(attempt);
++                    yield* reconnectFor(attempt, "reconnect-requested");
+                     return;
+                 }
+             }
+@@ -201,7 +202,7 @@ export const make = Effect.gen(function* () {
+                 const { attempt, payload } = yield* socket.take;
+                 if (attempt !== currentAttempt)
+                     continue;
+-                yield* Effect.gen(() => onPayload(payload, attempt)).pipe(Effect.catchCause(recover("Failed to handle payload", attempt)));
++                yield* Effect.gen(() => onPayload(payload, attempt)).pipe(Effect.catchCause(recover("Failed to handle payload", "payload-failed", attempt)));
+             }
+         }).pipe(Effect.forkScoped);
+         return { id: shard, write };

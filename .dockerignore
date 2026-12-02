@@ -5,6 +5,7 @@
 !pnpm-workspace.yaml
 !pnpm-lock.yaml
 !vendor
+!patches
 !tsconfig.json
 !tsconfig.build.json
 !tsdown.config.ts

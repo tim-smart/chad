@@ -41,3 +41,8 @@ ignoredOptionalDependencies:
 minimumReleaseAgeExclude:
   - clanka@0.29.0
   - dfx@1.1.2
+
+# dfx 1.1.2 closes the gateway with the same reason for every reconnect. The patch names the trigger in the close
+# reason, for chad's `chat.disconnected` line. Drop it once dfx does this itself.
+patchedDependencies:
+  dfx@1.1.2: patches/dfx@1.1.2.patch

@@ -53,6 +53,8 @@ chad logs --plugin <name> --since 24h
 
 `--event` matches event name prefixes, so `--event hook` returns `hook.failed`, `hook.failing`, and `hook.dropped`. Useful events to filter on: `turn.retry`, `turn.failed`, `hook.failed`, `plugin.skipped`, `apply.failed`, `skill.skipped`, `chat.disconnected`, `disk.low`, `disk.full`, `database.unusable`, and `stop.cut`. The raw log file lives at `/data/logs/chad.log`, though `chad logs` is easier to filter.
 
+A `chat.disconnected` entry has the close `code`, `by` (`chad` or `discord`), and `reason`. When chad's gateway client dropped the socket to reconnect (code 3000), `reason` names the trigger: `reconnect-requested` or `invalid-session`/`invalid-session-resumable` (Discord asked), `heartbeat-unacked`, `hello-timeout` or `handshake-timeout` (Discord went quiet), or `handshake-failed`/`payload-failed` (chad's side failed; the error is logged just before). Any other close has `reason` `unknown`; read the code instead.
+
 ## Turn failure reasons
 
 | `failure`     | What it means                                                                                                                          | What to do                                                                              |
