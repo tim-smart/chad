@@ -35,7 +35,6 @@ import type { Timings } from "../Timings.ts"
 import { Turns } from "../Turns.ts"
 import * as Contributions from "./Contributions.ts"
 import * as SlashCommands from "./SlashCommands.ts"
-import type { PluginCommands } from "./SlashCommands.ts"
 import * as Loader from "./Loader.ts"
 import * as Logger from "./Logger.ts"
 import type * as Notices from "./Notices.ts"
@@ -279,10 +278,7 @@ export class Plugins extends Context.Service<
   }
 >()("chad/Plugins") {}
 
-const unavailable = ChatInteraction.respond({
-  markdown: Messages.commandUnavailable,
-  visibility: "ephemeral",
-})
+const unavailable = SlashCommands.privately(Messages.commandUnavailable)
 
 /** The host with no plugin, for a daemon that is given none. */
 export const empty: Plugins["Service"] = {
@@ -351,7 +347,7 @@ export const make = Effect.fnUntraced(function* (options: {
   /** The button, select, form and slash command ids chad holds itself, which no plugin may take. */
   readonly reserved: ReadonlySet<string>
   readonly publishCommands?: (
-    commands: PluginCommands,
+    commands: SlashCommands.PluginCommands,
   ) => Effect.Effect<unknown>
   /** The owner's timezone, which a plugin reads as `DateTime.CurrentTimeZone` and gets at load. */
   readonly timezone: () => string
@@ -695,8 +691,14 @@ export const make = Effect.fnUntraced(function* (options: {
     },
   ]
 
-  /** The first of a version's names that one of `others` holds, with the holder and the load error that names it. */
-  const taken = (plugin: Loaded, others: Iterable<Loaded>) => {
+  /**
+   * Why a version cannot load next to `others`, as its load error: the first of its names that one of them holds, with
+   * the holder, or a slash command menu that would pass Discord's limit with it.
+   */
+  const taken = (
+    plugin: Loaded,
+    others: Iterable<Loaded>,
+  ): { readonly holder?: Loaded; readonly error: string } | undefined => {
     const list = [...others]
     for (const space of spaces) {
       for (const name of space.names(plugin)) {
@@ -709,21 +711,13 @@ export const make = Effect.fnUntraced(function* (options: {
         }
       }
     }
-    return undefined
-  }
-
-  /** Whether adding `plugin`'s slash commands to `others` would pass Discord's global command limit. */
-  const commandLimit = (plugin: Loaded, others: Iterable<Loaded>) => {
-    const own = Contributions.commands(plugin.contributions).length
-    if (own === 0) return undefined
     const builtIn = SlashCommands.all.definitions.size
-    let existing = 0
-    for (const other of others) {
-      existing += Contributions.commands(other.contributions).length
-    }
-    const total = builtIn + existing + own
+    const total = [plugin, ...list].reduce(
+      (sum, each) => sum + Contributions.commands(each.contributions).length,
+      builtIn,
+    )
     return total > SlashCommands.limit
-      ? Messages.tooManyCommands(total, SlashCommands.limit, builtIn)
+      ? { error: Messages.tooManyCommands(total, SlashCommands.limit, builtIn) }
       : undefined
   }
 
@@ -835,7 +829,8 @@ export const make = Effect.fnUntraced(function* (options: {
         }
         yield* ended.value
         // A tool name that clanka holds, or an interaction id that chad holds or the plugin registered twice, fails the
-        // load, as does either name held by a plugin loaded before. The error names who has it.
+        // load, as does either name held by a plugin loaded before. The error names who has it. So does a slash command
+        // Discord would refuse, and one that takes the menu past Discord's limit.
         for (const space of spaces) {
           for (const name of space.names(plugin)) {
             if (space.reserved.has(name)) {
@@ -852,18 +847,15 @@ export const make = Effect.fnUntraced(function* (options: {
             Messages.interactionTaken(twice, `the plugin ${entry.name}`),
           )
         }
-        const peers = [...others()]
-        const clash = taken(plugin, peers)
-        if (clash !== undefined) return yield* Effect.fail(clash.error)
         for (const command of Contributions.commands(plugin.contributions)) {
-          yield* Contributions.validateCommand(command).pipe(
+          yield* SlashCommands.validate(command).pipe(
             Effect.mapError((error) =>
               Messages.invalidPluginCommand(command.id, error.message),
             ),
           )
         }
-        const overLimit = commandLimit(plugin, peers)
-        if (overLimit !== undefined) return yield* Effect.fail(overLimit)
+        const clash = taken(plugin, others())
+        if (clash !== undefined) return yield* Effect.fail(clash.error)
       }),
     )
     if (Exit.isFailure(built)) {
@@ -1039,12 +1031,8 @@ export const make = Effect.fnUntraced(function* (options: {
         )
         const accepted: Array<Loaded> = []
         for (const result of built) {
-          const clash = taken(result.plugin, kept)
-          const overLimit =
-            clash === undefined
-              ? commandLimit(result.plugin, [...kept, ...accepted])
-              : undefined
-          if (clash === undefined && overLimit === undefined) {
+          const clash = taken(result.plugin, [...kept, ...accepted])
+          if (clash === undefined) {
             accepted.push(result.plugin)
             continue
           }
@@ -1053,10 +1041,8 @@ export const make = Effect.fnUntraced(function* (options: {
           failed.push({
             name: result.plugin.name,
             error: yield* options.scrubBuildError(
-              clash !== undefined
-                ? [result.plugin.entry.settings, clash.holder.entry.settings]
-                : result.plugin.entry.settings,
-              clash !== undefined ? clash.error : overLimit!,
+              [result.plugin.entry.settings, clash.holder?.entry.settings],
+              clash.error,
             ),
           })
           clashed = true
@@ -1556,10 +1542,7 @@ export const make = Effect.fnUntraced(function* (options: {
       submit: interaction<ChatInteraction.SubmitReply>(ChatInteraction.close),
       command: interaction<ChatInteraction.CommandReply>(
         unavailable,
-        ChatInteraction.respond({
-          markdown: Messages.commandFailed,
-          visibility: "ephemeral",
-        }),
+        SlashCommands.privately(Messages.commandFailed),
       ),
     },
   })

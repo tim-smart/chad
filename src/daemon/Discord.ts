@@ -18,6 +18,7 @@ import {
   Effect,
   Exit,
   Layer,
+  Option,
   Queue,
   Redacted,
   Scope,
@@ -162,32 +163,19 @@ const connected = (connection: Connection) =>
     }),
   )
 
-const transient = (error: DiscordRESTError): boolean => {
-  switch (error._tag) {
-    case "RatelimitedResponse":
-      return true
-    case "ErrorResponse":
-      return error.response.status === 408
-    case "HttpClientError":
-      switch (error.reason._tag) {
-        case "TransportError":
-        case "DecodeError":
-        case "EmptyBodyError":
-          return true
-        case "StatusCodeError":
-          return (
-            error.reason.response.status >= 500 ||
-            error.reason.response.status === 429 ||
-            error.reason.response.status === 408
-          )
-        case "EncodeError":
-        case "InvalidUrlError":
-          return false
-      }
-  }
-}
+/**
+ * Whether a registration that failed may pass when it is sent again. Only Discord refusing the request, a 4xx, will
+ * not. dfx waits out a 429 itself.
+ */
+const transient = (error: DiscordRESTError) =>
+  error._tag !== "ErrorResponse" || error.response.status === 408
 
-/** Replaces this connection's menu once both the gateway and the first plugin snapshot are ready. */
+/**
+ * Sets the bot's slash commands to chad's and the loaded plugins', once the gateway is up and the plugins' first menu
+ * is in, and again whenever a swap leaves a menu Discord does not hold. The call replaces the whole list Discord holds
+ * for the application. A failure is logged, and one that may pass is sent again after a wait that doubles each time.
+ * chad's own commands still work typed.
+ */
 const commands = (connection: Connection) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -196,73 +184,54 @@ const commands = (connection: Connection) =>
       const menus = yield* SlashCommands.Menus
       const timings = yield* Timings
       const updates = yield* Queue.sliding<void>(1)
-      const baseMs = Math.max(1, Duration.toMillis(timings.commandRetryBase))
-      const maxMs = Math.max(baseMs, Duration.toMillis(timings.commandRetryMax))
+      const refresh = Queue.offer(updates, undefined)
       let menu: SlashCommands.PluginCommands | undefined
-      let connected = false
+      let up = false
       let application: string | undefined
       let sent: string | undefined
-      const refresh = Queue.offer(updates, undefined)
-      // Only one PUT at a time. If several swaps finish during it, send the latest menu next; on a transient
-      // failure, retry with backoff while the gateway stays up.
+      /** Sends the menu when Discord may not hold it, and says whether a send that failed is worth another. */
+      const send = Effect.gen(function* () {
+        if (!up || menu === undefined) return false
+        const requests = DiscordChat.commandRequests(
+          SlashCommands.all.add(...menu),
+        )
+        const key = JSON.stringify(requests)
+        if (key === sent) return false
+        application ??= (yield* rest.getMyApplication()).id
+        // Cleared before the call: when Discord applies it and the answer is lost, a revert to the menu before it is
+        // still sent.
+        sent = undefined
+        yield* rest.bulkSetApplicationCommands(application, [...requests])
+        sent = key
+        return false
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.as(
+            Effect.logWarning(
+              "The slash commands could not be registered",
+              cause,
+            ),
+            Option.exists(Cause.findErrorOption(cause), transient),
+          ),
+        ),
+        Effect.annotateLogs("connection", connection.name),
+      )
+      // One call at a time, and the next sends the newest menu. A newer menu, a `READY` or a `RESUMED` cuts the wait
+      // after a failure short.
       yield* Effect.gen(function* () {
-        let retryMs: number | undefined
-        let failedKey: string | undefined
+        let backoff: Duration.Duration | undefined
         for (;;) {
-          if (retryMs === undefined) {
-            yield* Queue.take(updates)
-          } else {
-            yield* Queue.take(updates).pipe(
-              Effect.timeoutOption(Duration.millis(retryMs)),
-            )
-          }
-          if (!connected || menu === undefined) continue
-          const requests = DiscordChat.commandRequests(
-            SlashCommands.all.add(...menu),
-          )
-          const key = JSON.stringify(requests)
-          if (key === sent) {
-            retryMs = undefined
-            failedKey = undefined
-            continue
-          }
-          if (key !== failedKey) {
-            retryMs = undefined
-            failedKey = undefined
-          }
-          const exit = yield* Effect.gen(function* () {
-            application ??= (yield* rest.getMyApplication()).id
-            // Clear before the PUT: if Discord applies it and the response is lost, reverting to the previous menu
-            // must still send a corrective PUT rather than assuming the old menu stayed live.
-            sent = undefined
-            yield* rest.bulkSetApplicationCommands(application, [...requests])
-            sent = key
-          }).pipe(Effect.exit)
-          if (Exit.isSuccess(exit)) {
-            retryMs = undefined
-            failedKey = undefined
-            continue
-          }
-          if (Cause.hasInterruptsOnly(exit.cause)) {
-            return yield* Effect.interrupt
-          }
-          yield* Effect.logWarning(
-            "The slash commands could not be registered",
-            exit.cause,
-          ).pipe(Effect.annotateLogs("connection", connection.name))
-          const failure = exit.cause.reasons.find(
-            (reason) => reason._tag === "Fail",
-          )
-          if (failure?._tag === "Fail" && transient(failure.error)) {
-            retryMs =
-              failedKey === key && retryMs !== undefined
-                ? Math.min(retryMs * 2, maxMs)
-                : baseMs
-            failedKey = key
-          } else {
-            retryMs = undefined
-            failedKey = undefined
-          }
+          yield* backoff === undefined
+            ? Queue.take(updates)
+            : Effect.timeoutOption(Queue.take(updates), backoff)
+          backoff = (yield* send)
+            ? Duration.min(
+                backoff === undefined
+                  ? timings.commandRetryBase
+                  : Duration.times(backoff, 2),
+                timings.commandRetryMax,
+              )
+            : undefined
         }
       }).pipe(Effect.forkScoped)
       yield* menus.pipe(
@@ -274,7 +243,7 @@ const commands = (connection: Connection) =>
       )
       yield* Effect.forkScoped(
         gateway.handleDispatch("READY", (ready) => {
-          connected = true
+          up = true
           application = ready.application.id
           return refresh
         }),
@@ -282,7 +251,7 @@ const commands = (connection: Connection) =>
       )
       yield* Effect.forkScoped(
         gateway.handleDispatch("RESUMED", () => {
-          connected = true
+          up = true
           return refresh
         }),
         { startImmediately: true },

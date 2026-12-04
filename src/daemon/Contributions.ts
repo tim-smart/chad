@@ -1,27 +1,7 @@
-import {
-  type Context,
-  type Duration,
-  type Effect,
-  Schema,
-  type Scope,
-} from "effect"
+import type { Context, Duration, Effect, Scope } from "effect"
 import type { Toolkit } from "effect/ai"
 import type { ChatInteraction } from "effect/chat"
 import type { Session, SessionEvent, Turn, TurnEnded } from "../Session.ts"
-
-const name = Schema.String.check(Schema.isPattern(/^[a-z0-9_-]{1,32}$/))
-const description = Schema.NonEmptyString.check(Schema.isMaxLength(100))
-
-/** Discord rejects the entire command list when a single definition is invalid. */
-export const validateCommand = Schema.decodeUnknownEffect(
-  Schema.Struct({
-    id: name,
-    description,
-    argument: Schema.optional(
-      Schema.Struct({ name, description, required: Schema.Boolean }),
-    ),
-  }),
-)
 
 export const commands = (contributions: Contributions) =>
   contributions.interactions

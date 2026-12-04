@@ -668,10 +668,9 @@ export const interactions = (connection: Live, once?: Once.Daemon) =>
           own: (event: E) => Effect.Effect<A>,
           plugin: (event: E) => Effect.Effect<A>,
           notOwner: A,
-          ids: Pick<ReadonlySet<string>, "has"> = ownIds,
         ) =>
         (event: E) =>
-          ids.has(event.id)
+          ownIds.has(event.id)
             ? own(event)
             : connection.owners().includes(event.userId)
               ? plugin(event)
@@ -683,11 +682,7 @@ export const interactions = (connection: Live, once?: Once.Daemon) =>
         command: routed(
           chad.command,
           plugins.command,
-          ChatInteraction.respond({
-            markdown: Messages.commandNotOwner,
-            visibility: "ephemeral",
-          }),
-          SlashCommands.all.definitions,
+          SlashCommands.privately(Messages.commandNotOwner),
         ),
       })
     }),
@@ -735,16 +730,11 @@ const own = (connection: Live, once?: Once.Daemon) =>
             ),
             Effect.forkDetach,
             Effect.as(
-              ChatInteraction.respond({
-                markdown: Messages.commandTaken(command.id),
-                visibility: "ephemeral",
-              }),
+              SlashCommands.privately(Messages.commandTaken(command.id)),
             ),
           )
         const refused = (markdown: string) =>
-          Effect.succeed(
-            ChatInteraction.respond({ markdown, visibility: "ephemeral" }),
-          )
+          Effect.succeed(SlashCommands.privately(markdown))
         /** A slash command that needs the thread's session: `/new` and `/stop`. */
         const inSession = Effect.fnUntraced(function* <R>(
           command: ChatInteraction.CommandInvoked,

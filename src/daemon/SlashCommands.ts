@@ -1,4 +1,4 @@
-import { Context, Stream } from "effect"
+import { Context, Schema, Stream } from "effect"
 import { ChatInteraction } from "effect/chat"
 import * as Messages from "../Messages.ts"
 
@@ -44,8 +44,26 @@ export const all = ChatInteraction.group(
   Mention,
 )
 
+/** An answer to a slash command that only the person who sent it sees. */
+export const privately = (markdown: string) =>
+  ChatInteraction.respond({ markdown, visibility: "ephemeral" })
+
 /** Discord's global limit on slash commands per application. */
 export const limit = 100
+
+const name = Schema.String.check(Schema.isPattern(/^[a-z0-9_-]{1,32}$/))
+const description = Schema.NonEmptyString.check(Schema.isMaxLength(100))
+
+/** Fails for a command Discord would refuse, so that it never reaches the call that sets every command. */
+export const validate = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    id: name,
+    description,
+    argument: Schema.optional(
+      Schema.Struct({ name, description, required: Schema.Boolean }),
+    ),
+  }),
+)
 
 export type PluginCommands = ReadonlyArray<ChatInteraction.Command<string>>
 
