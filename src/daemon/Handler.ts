@@ -651,10 +651,10 @@ export const unusable = (
  * - A click on an MCP sign-in request's button begins the sign-in and posts its link with a second button, which
  *   opens the form for the address the browser ended on. The form's submit finishes the sign-in as `chad mcp login`
  *   does. The address goes from the submit to the daemon: no message, log line or session gets it.
- * - A slash command does what the typed command of its name does, and gets a private answer that only says it runs.
+ * - A built-in slash command does what the typed command of its name does, and gets a private answer that only says it runs.
  *   `/new` and `/stop` need the thread to have a session, and `/new` starts the new one at the thread's newest
  *   message.
- * - Any other click or submit goes to the plugin that registered its id with `Plugin.interactions`, and only when an
+ * - Any other click, submit or slash command goes to the plugin that registered its id with `Plugin.interactions`, and only when an
  *   owner sent it. An id no one holds is answered and logged.
  */
 export const interactions = (connection: Live, once?: Once.Daemon) =>
@@ -679,6 +679,11 @@ export const interactions = (connection: Live, once?: Once.Daemon) =>
         ...chad,
         click: routed(chad.click, plugins.click, ChatInteraction.ack),
         submit: routed(chad.submit, plugins.submit, ChatInteraction.close),
+        command: routed(
+          chad.command,
+          plugins.command,
+          SlashCommands.privately(Messages.commandNotOwner),
+        ),
       })
     }),
   ).pipe(Layer.provide(own(connection, once)))
@@ -725,16 +730,11 @@ const own = (connection: Live, once?: Once.Daemon) =>
             ),
             Effect.forkDetach,
             Effect.as(
-              ChatInteraction.respond({
-                markdown: Messages.commandTaken(command.id),
-                visibility: "ephemeral",
-              }),
+              SlashCommands.privately(Messages.commandTaken(command.id)),
             ),
           )
         const refused = (markdown: string) =>
-          Effect.succeed(
-            ChatInteraction.respond({ markdown, visibility: "ephemeral" }),
-          )
+          Effect.succeed(SlashCommands.privately(markdown))
         /** A slash command that needs the thread's session: `/new` and `/stop`. */
         const inSession = Effect.fnUntraced(function* <R>(
           command: ChatInteraction.CommandInvoked,

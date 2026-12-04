@@ -26,7 +26,7 @@ Everything you customize lives in one git repo at `/data/repo/work`:
   persona.md    the persona in the system prompt
 ```
 
-Plugins can add tools, Discord buttons and forms, prompts, hooks, and background jobs. Changes stay a draft until `chad apply`, which formats, type-checks, bundles, and validates them before it commits. Broken code is rejected while the live daemon keeps running, and passing changes hot-swap on the next turn with no restart. [`skills/self-edit/SKILL.md`](./skills/self-edit/SKILL.md) has the details.
+Plugins can add tools, Discord slash commands, buttons and forms, prompts, hooks, and background jobs. Changes stay a draft until `chad apply`, which formats, type-checks, bundles, and validates them before it commits. Broken code is rejected while the live daemon keeps running, and passing changes hot-swap on the next turn with no restart. [`skills/self-edit/SKILL.md`](./skills/self-edit/SKILL.md) has the details.
 
 If chad still paints itself into a corner, `chad revert` rolls back to any earlier apply, and `/safe on` loads nothing from the repo so you can fix things from Discord or the shell.
 

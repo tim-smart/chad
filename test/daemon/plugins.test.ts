@@ -1,15 +1,19 @@
 // Plugins handed to `runDaemon`, which the daemon builds as it builds a bundled plugin: what a plugin reaches, the
 // turns it starts, and its hooks' budgets.
+import { rmSync } from "node:fs"
+import { join } from "node:path"
 import { Deferred, Effect, Layer, Option, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { Chat, ChatInteraction, ChatThread } from "effect/chat"
 import { SqlClient } from "effect/sql"
 import { expect, test } from "vitest"
+import * as Messages from "../../dist/Messages.js"
 import * as Plugin from "../../dist/Plugin.js"
 import * as Session from "../../dist/Session.js"
 import { Turns } from "../../dist/Turns.js"
 import sendFile from "../../dist/plugins/send-file.js"
 import sendMessage from "../../dist/plugins/send-message.js"
+import { write } from "../support/applied.ts"
 import * as Discord from "../support/discord.ts"
 import { owner, scenario } from "../support/driver.ts"
 import { results, runs } from "../support/model.ts"
@@ -313,7 +317,28 @@ test("an owner removed while a plugin's turn runs is not mentioned in its answer
   expect(answer?.body?.allowed_mentions).toMatchObject({ users: [] })
 })
 
-test("a plugin's button runs its handler for an owner's click and not for anyone else's, a handler that throws is answered, and a click after a reload reaches the new version", async () => {
+const overflowCommands = (count: number) => `import { Effect } from "effect"
+import { ChatInteraction } from "effect/chat"
+import { Plugin } from "chad"
+
+const reply = Effect.succeed(ChatInteraction.respond({ markdown: "ok" }))
+const one = (i: number) => {
+  const name = \`extra_\${i}\`
+  return Plugin.interactions(
+    ChatInteraction.group(
+      ChatInteraction.command(name, { description: \`Run \${name}.\` }),
+    ),
+    { [name]: () => reply },
+  )
+}
+
+export default Plugin.make(
+  one(0),
+  ...Array.from({ length: ${count - 1} }, (_, i) => one(i + 1)),
+)
+`
+
+test("a plugin's button and slash command obey owners, dispatch to the reloaded plugin, enforce Discord's command limit, and recover menu updates after transient failures", async () => {
   const Approve = ChatInteraction.button("deploy-approve", {
     label: "Approve",
     value: Schema.String,
@@ -321,7 +346,12 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
   let chat: Chat.Chat["Service"] | undefined
   let version = 0
   const clicks: Array<string> = []
-  const group = ChatInteraction.group(Approve)
+  const Deploy = ChatInteraction.command("deploy", {
+    description: "Deploy a build.",
+    argument: { name: "build", description: "Build number", required: true },
+  })
+  const deployments: Array<string> = []
+  const group = ChatInteraction.group(Approve, Deploy)
   const plugin = Plugin.make(
     Plugin.interactions(
       group,
@@ -329,6 +359,13 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
         chat = yield* Chat.Chat
         const built = ++version
         return group.of({
+          deploy: (command) =>
+            Effect.sync(() => {
+              deployments.push(command.text)
+              return ChatInteraction.respond({
+                markdown: `v${built} deployed ${command.text}`,
+              })
+            }),
           "deploy-approve": (click) => {
             // A handler that throws before it returns its Effect.
             if (click.value === "broken") throw new Error("broken handler")
@@ -341,7 +378,40 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
       }),
     ),
   )
-  const running = await scenario({ plugins: [{ name: "deploy", plugin }] })
+  const running = await scenario({
+    plugins: [{ name: "deploy", plugin }],
+    connections: [
+      { name: "local", kind: "local", owners: [owner] },
+      {
+        name: "home",
+        kind: "discord",
+        token: "home-token",
+        owners: ["700000000000000001"],
+      },
+    ],
+  })
+  const socket = await running.discord.gateway.socket(0)
+  socket.receive(Discord.hello)
+  await socket.sent(Discord.Op.identify, 1)
+  socket.receive(Discord.ready(1, "session-1"))
+  const commandsPath = new RegExp(
+    `^/applications/${Discord.application}/commands$`,
+  )
+  const registrations = (count: number) =>
+    running.discord.rest.called("PUT", commandsPath, count)
+  const namesOf = (call: Discord.RestCall | undefined) =>
+    ((call?.body as unknown as ReadonlyArray<{ name: string }>) ?? []).map(
+      ({ name }) => name,
+    )
+  const [initial] = await registrations(1)
+  expect(initial?.body).toContainEqual(
+    expect.objectContaining({
+      name: "deploy",
+      options: [
+        expect.objectContaining({ type: 3, name: "build", required: true }),
+      ],
+    }),
+  )
   await running.logged("boot.ready")
   const thread = await running.fakes.chat.makeThread("direct")
   const message = await Effect.runPromise(
@@ -359,6 +429,18 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
   const click = (userId: string, on = message.id) =>
     Effect.runPromise(running.click(on, "deploy-approve", userId))
 
+  const deploy = (userId: string) =>
+    Effect.runPromise(running.command(thread, "deploy", userId, "42"))
+  expect(await deploy("mallory")).toMatchObject({
+    _tag: "Respond",
+    markdown: Messages.commandNotOwner,
+    visibility: "ephemeral",
+  })
+  expect(deployments).toEqual([])
+  expect(await deploy(owner)).toMatchObject({
+    _tag: "Respond",
+    markdown: "v1 deployed 42",
+  })
   expect((await click("mallory"))._tag).toBe("Ack")
   expect(clicks).toEqual([])
   expect((await click(owner))._tag).toBe("Ack")
@@ -368,4 +450,58 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
   expect((await running.chad(["plugin", "reload", "deploy"])).code).toBe(0)
   await click(owner)
   expect(clicks).toEqual(["1 42 owner", "2 42 owner"])
-})
+  expect(await deploy(owner)).toMatchObject({
+    _tag: "Respond",
+    markdown: "v2 deployed 42",
+  })
+
+  // 6 built-ins + 1 from deploy + 94 from overflow = 101 -> refused; 93 -> 100 -> passes.
+  const work = join(running.data, "repo/work")
+  write(work, { "plugins/overflow.ts": overflowCommands(94) })
+  const refused = await running.chad(["check"])
+  expect(refused.code).toBe(1)
+  expect(refused.stderr).toContain(Messages.tooManyCommands(101, 100, 6))
+  write(work, { "plugins/overflow.ts": overflowCommands(93) })
+  expect((await running.chad(["check"])).code).toBe(0)
+  rmSync(join(work, "plugins/overflow.ts"))
+
+  // Disabling the plugin removes its command from Discord, retrying a transient 503 without reconnecting.
+  running.discord.rest.failNext("PUT", commandsPath, 503)
+  write(work, {
+    "chad.json": JSON.stringify({ plugins: { deploy: { enabled: false } } }),
+  })
+  expect((await running.chad(["apply", "-m", "Disable deploy"])).code).toBe(0)
+  const [, failed, disabled] = await registrations(3)
+  expect(namesOf(failed)).not.toContain("deploy")
+  expect(disabled?.body).toEqual(
+    (initial!.body as unknown as Array<{ name: string }>).filter(
+      ({ name }) => name !== "deploy",
+    ),
+  )
+  expect(await deploy(owner)).toMatchObject({
+    _tag: "Respond",
+    markdown: Messages.commandUnavailable,
+    visibility: "ephemeral",
+  })
+  expect(deployments).toEqual(["42", "42"])
+
+  // If a PUT's response is lost and the menu reverts to the previously confirmed list, chad still sends the corrective PUT.
+  running.discord.rest.failNext("PUT", commandsPath, "drop")
+  const release = running.discord.rest.hold("home-token", commandsPath)
+  write(work, {
+    "chad.json": JSON.stringify({ plugins: { deploy: { enabled: true } } }),
+  })
+  expect((await running.chad(["apply", "-m", "Enable deploy"])).code).toBe(0)
+  const [, , , dropped] = await registrations(4)
+  expect(namesOf(dropped)).toContain("deploy")
+  write(work, {
+    "chad.json": JSON.stringify({ plugins: { deploy: { enabled: false } } }),
+  })
+  expect(
+    (await running.chad(["apply", "-m", "Disable deploy again"])).code,
+  ).toBe(0)
+  release()
+  const [, , , , reverted] = await registrations(5)
+  expect(namesOf(reverted)).not.toContain("deploy")
+  expect(running.discord.gateway.sockets()).toHaveLength(1)
+}, 60_000)

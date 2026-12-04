@@ -10,10 +10,9 @@ import { path } from "../support/repo.ts"
 const mistakes = {
   "tool-dependency": ["TS2345", "Notes | PluginContext"],
   "hook-wrong-type": ["TS2322", "Effect<string"],
-  "interaction-command": ["TS2345", 'Command<"deploy">'],
 } as const
 
-it("the asphodel example passes the check's options, and each mistake fails with its code and names what is missing", () => {
+it("the slash command and asphodel example pass the check's options, and each mistake fails with its code and names what is missing", () => {
   // The config sits in the package, so the Node types resolve from its node_modules as they do from repo/.
   const config = path(
     `test/types/fixtures/plugins-${process.pid}.tsconfig.json`,
@@ -22,7 +21,11 @@ it("the asphodel example passes the check's options, and each mistake fails with
     config,
     JSON.stringify({
       compilerOptions,
-      include: ["mistakes/*.ts", "../../../plugins/asphodel/*.ts"],
+      include: [
+        "interaction-command.ts",
+        "mistakes/*.ts",
+        "../../../plugins/asphodel/*.ts",
+      ],
     }),
   )
   try {

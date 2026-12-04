@@ -3,6 +3,11 @@ import type { Toolkit } from "effect/ai"
 import type { ChatInteraction } from "effect/chat"
 import type { Session, SessionEvent, Turn, TurnEnded } from "../Session.ts"
 
+export const commands = (contributions: Contributions) =>
+  contributions.interactions
+    .map(({ definition }) => definition)
+    .filter((definition) => definition.kind === "command")
+
 /**
  * What one load of a plugin added to chad. Each contribution function of `chad/Plugin` pushes its part here while the
  * plugin's Layer builds, and the host reads it once the build is done. It rides on the `PluginContext` value under a
