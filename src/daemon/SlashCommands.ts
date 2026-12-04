@@ -1,3 +1,4 @@
+import { Context, Stream } from "effect"
 import { ChatInteraction } from "effect/chat"
 import * as Messages from "../Messages.ts"
 
@@ -33,7 +34,7 @@ export const Mention = ChatInteraction.command("mention", {
   argument: { name: "mode", description: Messages.commandArguments.mention },
 })
 
-/** Every slash command, in the order the platform lists them. */
+/** The built-in slash commands, in the order the platform lists them. */
 export const all = ChatInteraction.group(
   New,
   Stop,
@@ -41,4 +42,12 @@ export const all = ChatInteraction.group(
   Model,
   Safe,
   Mention,
+)
+
+export type PluginCommands = ReadonlyArray<ChatInteraction.Command<string>>
+
+/** Starts with the first complete plugin menu, replayed for connections added later. */
+export const Menus = Context.Reference<Stream.Stream<PluginCommands>>(
+  "chad/SlashCommands/Menus",
+  { defaultValue: () => Stream.make([]) },
 )

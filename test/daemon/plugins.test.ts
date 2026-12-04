@@ -1,15 +1,18 @@
 // Plugins handed to `runDaemon`, which the daemon builds as it builds a bundled plugin: what a plugin reaches, the
 // turns it starts, and its hooks' budgets.
+import { join } from "node:path"
 import { Deferred, Effect, Layer, Option, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { Chat, ChatInteraction, ChatThread } from "effect/chat"
 import { SqlClient } from "effect/sql"
 import { expect, test } from "vitest"
+import * as Messages from "../../dist/Messages.js"
 import * as Plugin from "../../dist/Plugin.js"
 import * as Session from "../../dist/Session.js"
 import { Turns } from "../../dist/Turns.js"
 import sendFile from "../../dist/plugins/send-file.js"
 import sendMessage from "../../dist/plugins/send-message.js"
+import { write } from "../support/applied.ts"
 import * as Discord from "../support/discord.ts"
 import { owner, scenario } from "../support/driver.ts"
 import { results, runs } from "../support/model.ts"
@@ -313,7 +316,7 @@ test("an owner removed while a plugin's turn runs is not mentioned in its answer
   expect(answer?.body?.allowed_mentions).toMatchObject({ users: [] })
 })
 
-test("a plugin's button runs its handler for an owner's click and not for anyone else's, a handler that throws is answered, and a click after a reload reaches the new version", async () => {
+test("a plugin's button and slash command obey owners, dispatch to the reloaded plugin, and disabling it removes its command from Discord", async () => {
   const Approve = ChatInteraction.button("deploy-approve", {
     label: "Approve",
     value: Schema.String,
@@ -321,7 +324,12 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
   let chat: Chat.Chat["Service"] | undefined
   let version = 0
   const clicks: Array<string> = []
-  const group = ChatInteraction.group(Approve)
+  const Deploy = ChatInteraction.command("deploy", {
+    description: "Deploy a build.",
+    argument: { name: "build", description: "Build number", required: true },
+  })
+  const deployments: Array<string> = []
+  const group = ChatInteraction.group(Approve, Deploy)
   const plugin = Plugin.make(
     Plugin.interactions(
       group,
@@ -329,6 +337,13 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
         chat = yield* Chat.Chat
         const built = ++version
         return group.of({
+          deploy: (command) =>
+            Effect.sync(() => {
+              deployments.push(command.text)
+              return ChatInteraction.respond({
+                markdown: `v${built} deployed ${command.text}`,
+              })
+            }),
           "deploy-approve": (click) => {
             // A handler that throws before it returns its Effect.
             if (click.value === "broken") throw new Error("broken handler")
@@ -341,7 +356,37 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
       }),
     ),
   )
-  const running = await scenario({ plugins: [{ name: "deploy", plugin }] })
+  const running = await scenario({
+    plugins: [{ name: "deploy", plugin }],
+    connections: [
+      { name: "local", kind: "local", owners: [owner] },
+      {
+        name: "home",
+        kind: "discord",
+        token: "home-token",
+        owners: ["700000000000000001"],
+      },
+    ],
+  })
+  const socket = await running.discord.gateway.socket(0)
+  socket.receive(Discord.hello)
+  await socket.sent(Discord.Op.identify, 1)
+  socket.receive(Discord.ready(1, "session-1"))
+  const registrations = (count: number) =>
+    running.discord.rest.called(
+      "PUT",
+      new RegExp(`^/applications/${Discord.application}/commands$`),
+      count,
+    )
+  const [initial] = await registrations(1)
+  expect(initial?.body).toContainEqual(
+    expect.objectContaining({
+      name: "deploy",
+      options: [
+        expect.objectContaining({ type: 3, name: "build", required: true }),
+      ],
+    }),
+  )
   await running.logged("boot.ready")
   const thread = await running.fakes.chat.makeThread("direct")
   const message = await Effect.runPromise(
@@ -359,6 +404,18 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
   const click = (userId: string, on = message.id) =>
     Effect.runPromise(running.click(on, "deploy-approve", userId))
 
+  const deploy = (userId: string) =>
+    Effect.runPromise(running.command(thread, "deploy", userId, "42"))
+  expect(await deploy("mallory")).toMatchObject({
+    _tag: "Respond",
+    markdown: Messages.commandNotOwner,
+    visibility: "ephemeral",
+  })
+  expect(deployments).toEqual([])
+  expect(await deploy(owner)).toMatchObject({
+    _tag: "Respond",
+    markdown: "v1 deployed 42",
+  })
   expect((await click("mallory"))._tag).toBe("Ack")
   expect(clicks).toEqual([])
   expect((await click(owner))._tag).toBe("Ack")
@@ -368,4 +425,24 @@ test("a plugin's button runs its handler for an owner's click and not for anyone
   expect((await running.chad(["plugin", "reload", "deploy"])).code).toBe(0)
   await click(owner)
   expect(clicks).toEqual(["1 42 owner", "2 42 owner"])
+  expect(await deploy(owner)).toMatchObject({
+    _tag: "Respond",
+    markdown: "v2 deployed 42",
+  })
+  write(join(running.data, "repo/work"), {
+    "chad.json": JSON.stringify({ plugins: { deploy: { enabled: false } } }),
+  })
+  expect((await running.chad(["apply", "-m", "Disable deploy"])).code).toBe(0)
+  const [, disabled] = await registrations(2)
+  expect(disabled?.body).toEqual(
+    (initial!.body as unknown as Array<{ name: string }>).filter(
+      ({ name }) => name !== "deploy",
+    ),
+  )
+  expect(await deploy(owner)).toMatchObject({
+    _tag: "Respond",
+    markdown: Messages.commandUnavailable,
+    visibility: "ephemeral",
+  })
+  expect(deployments).toEqual(["42", "42"])
 })

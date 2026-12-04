@@ -596,6 +596,9 @@ export const commandArguments = {
 /** A slash command from someone who is not an owner. Only they see it. */
 export const commandNotOwner = "Only an owner can use chad's commands."
 
+export const commandUnavailable = "That command is no longer available."
+export const commandFailed = "The plugin couldn't run that command."
+
 /**
  * The private answer to a slash command, which the platform needs at once. What the command posts follows in the
  * thread, as it does for the typed command.
@@ -878,9 +881,12 @@ export const hookFailing = (plugin: string, hook: string, first: string) =>
 export const toolTaken = (name: string, holder: string) =>
   `The tool name "${name}" is already used by ${holder}.`
 
-/** The load error of a plugin whose button, select or form id another holds. */
+/** The load error of a plugin whose interaction id another holds. */
 export const interactionTaken = (id: string, holder: string) =>
   `The interaction id "${id}" is already used by ${holder}.`
+
+export const invalidPluginCommand = (name: string, reason: string) =>
+  `Invalid slash command "${name}": ${reason}`
 
 /** A plugin-started turn whose thread is gone. */
 export const threadGone = (plugin: string, label: string) =>

@@ -172,7 +172,7 @@ export const toolkit = <Tools extends Record<string, Tool.Any>>(
   )
 
 /**
- * Registers the handlers of a group of buttons, selects and forms (modals),
+ * Registers the handlers of a group of slash commands, buttons, selects and forms (modals),
  * as `group.toLayer` takes them. The plugin posts the buttons itself, with
  * `Chat`, as the `actions` of a message: `Approve.of("42")`.
  *
@@ -200,14 +200,11 @@ export const toolkit = <Tools extends Record<string, Tool.Any>>(
  *   name, and the click is answered. A swap waits for a running handler as for
  *   a tool call.
  *
- * Slash commands do not compile in the group. Return the handlers through
- * `group.of`, which types each one's click.
+ * Discord lists the group's commands in its menu. Only connection owners can
+ * run them. Typing the same text as a message does not invoke the handler.
  */
 export const interactions = <
-  D extends Exclude<
-    ChatInteraction.Definition,
-    ChatInteraction.Command<string>
-  >,
+  D extends ChatInteraction.Definition,
   Handlers extends ChatInteraction.HandlersFrom<D>,
   EX = never,
   RX = never,

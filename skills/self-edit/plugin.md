@@ -164,6 +164,37 @@ export default Plugin.make(NotesTools)
 - If a plugin-started turn replies with exactly `[SILENT]`, nothing is posted.
 - To post a message without invoking the agent, use `Chat`.
 
+## Slash commands
+
+Declare a command with `ChatInteraction.command` and pass it to `Plugin.interactions` just like a button:
+
+```ts
+import { Plugin } from "chad"
+import { Effect } from "effect"
+import { ChatInteraction } from "effect/chat"
+
+const Build = ChatInteraction.command("build", {
+  description: "Show a link to a build.",
+  argument: { name: "number", description: "Build number to look up." },
+})
+
+export default Plugin.make(
+  Plugin.interactions(ChatInteraction.group(Build), {
+    build: (command) =>
+      Effect.succeed(
+        ChatInteraction.respond({
+          markdown: `https://ci.example.com/builds/${encodeURIComponent(command.text)}`,
+          visibility: "ephemeral",
+        }),
+      ),
+  }),
+)
+```
+
+Discord lists commands from loaded plugins alongside chad's built-ins. Anyone who can see a command can select it, but only an owner can run its handler. Typing `/build 42` as a message doesn't invoke the plugin, and local connections have no command menu. If Discord still lists a command after its plugin is disabled, the owner gets a private reply that it's unavailable.
+
+Use 1 to 32 lowercase letters, digits, underscores, or hyphens for the command name. Give it a description of 1 to 100 characters. Discord allows 100 global slash commands per application, including chad's six built-ins. Keep the combined menu within that limit or Discord will reject the update. A command can return a message, open a form, or defer its reply and use `Chat.followUp` later.
+
 ## Buttons
 
 ```ts
@@ -199,10 +230,10 @@ const Buttons = Plugin.interactions(
 // chat.post(thread, { markdown: "Deploy 42 is ready.", actions: [Approve.of("42")] })
 ```
 
-- `Plugin.interactions(group, handlers)` registers handlers for buttons, selects, and modals (`ChatInteraction.modal`), accepting the same arguments as `group.toLayer`. Slash commands don't compile.
+- `Plugin.interactions(group, handlers)` accepts the same arguments as `group.toLayer`. A group can mix commands, buttons, selects, and modals (`ChatInteraction.modal`).
 - Post buttons yourself using `Chat` via the message's `actions` field.
 - Handlers only run for clicks from an owner of the connection. Clicks from anyone else are acknowledged without invoking the handler.
-- Interaction IDs share a global namespace with chad's built-in buttons and all other plugins. Collisions fail plugin load and name the existing owner.
+- Interaction IDs share a global namespace with chad's built-in commands and buttons and all other plugins. Collisions fail plugin load and name the existing owner.
 - Buttons outlive the plugin version that posted them and survive restarts. Clicks route by ID to whichever version is loaded when clicked, so treat IDs and value schemas as persistent formats. If a value fails to decode, the click is acknowledged and the handler isn't called.
 - Store only a lookup key in `value` and keep the actual state in the store. Discord limits the combined ID and encoded value to roughly 100 characters.
 - Clicking a button whose plugin isn't loaded, is disabled, or is excluded by safe mode does nothing. Clicks arriving during boot, reload, or apply wait for the new version and run against it. Clear finished buttons with `chat.edit(thread, messageId, { markdown, actions: [] })`.

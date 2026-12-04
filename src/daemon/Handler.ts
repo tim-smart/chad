@@ -651,10 +651,10 @@ export const unusable = (
  * - A click on an MCP sign-in request's button begins the sign-in and posts its link with a second button, which
  *   opens the form for the address the browser ended on. The form's submit finishes the sign-in as `chad mcp login`
  *   does. The address goes from the submit to the daemon: no message, log line or session gets it.
- * - A slash command does what the typed command of its name does, and gets a private answer that only says it runs.
+ * - A built-in slash command does what the typed command of its name does, and gets a private answer that only says it runs.
  *   `/new` and `/stop` need the thread to have a session, and `/new` starts the new one at the thread's newest
  *   message.
- * - Any other click or submit goes to the plugin that registered its id with `Plugin.interactions`, and only when an
+ * - Any other click, submit or slash command goes to the plugin that registered its id with `Plugin.interactions`, and only when an
  *   owner sent it. An id no one holds is answered and logged.
  */
 export const interactions = (connection: Live, once?: Once.Daemon) =>
@@ -668,9 +668,10 @@ export const interactions = (connection: Live, once?: Once.Daemon) =>
           own: (event: E) => Effect.Effect<A>,
           plugin: (event: E) => Effect.Effect<A>,
           notOwner: A,
+          ids: Pick<ReadonlySet<string>, "has"> = ownIds,
         ) =>
         (event: E) =>
-          ownIds.has(event.id)
+          ids.has(event.id)
             ? own(event)
             : connection.owners().includes(event.userId)
               ? plugin(event)
@@ -679,6 +680,15 @@ export const interactions = (connection: Live, once?: Once.Daemon) =>
         ...chad,
         click: routed(chad.click, plugins.click, ChatInteraction.ack),
         submit: routed(chad.submit, plugins.submit, ChatInteraction.close),
+        command: routed(
+          chad.command,
+          plugins.command,
+          ChatInteraction.respond({
+            markdown: Messages.commandNotOwner,
+            visibility: "ephemeral",
+          }),
+          SlashCommands.all.definitions,
+        ),
       })
     }),
   ).pipe(Layer.provide(own(connection, once)))
