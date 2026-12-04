@@ -888,6 +888,14 @@ export const interactionTaken = (id: string, holder: string) =>
 export const invalidPluginCommand = (name: string, reason: string) =>
   `Invalid slash command "${name}": ${reason}`
 
+/** The combined menu of built-in and plugin slash commands would pass Discord's limit. */
+export const tooManyCommands = (
+  total: number,
+  limit: number,
+  builtIn: number,
+) =>
+  `Too many slash commands: ${total} exceeds Discord's limit of ${limit} (${builtIn} built-in).`
+
 /** A plugin-started turn whose thread is gone. */
 export const threadGone = (plugin: string, label: string) =>
   `\`${plugin}\` could not run \`${label}\` because its thread is gone.`

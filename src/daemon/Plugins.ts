@@ -34,6 +34,7 @@ import {
 import type { Timings } from "../Timings.ts"
 import { Turns } from "../Turns.ts"
 import * as Contributions from "./Contributions.ts"
+import * as SlashCommands from "./SlashCommands.ts"
 import type { PluginCommands } from "./SlashCommands.ts"
 import * as Loader from "./Loader.ts"
 import * as Logger from "./Logger.ts"
@@ -711,6 +712,21 @@ export const make = Effect.fnUntraced(function* (options: {
     return undefined
   }
 
+  /** Whether adding `plugin`'s slash commands to `others` would pass Discord's global command limit. */
+  const commandLimit = (plugin: Loaded, others: Iterable<Loaded>) => {
+    const own = Contributions.commands(plugin.contributions).length
+    if (own === 0) return undefined
+    const builtIn = SlashCommands.all.definitions.size
+    let existing = 0
+    for (const other of others) {
+      existing += Contributions.commands(other.contributions).length
+    }
+    const total = builtIn + existing + own
+    return total > SlashCommands.limit
+      ? Messages.tooManyCommands(total, SlashCommands.limit, builtIn)
+      : undefined
+  }
+
   const build = Effect.fnUntraced(function* (
     entry: Entry,
     others: () => Iterable<Loaded>,
@@ -836,7 +852,8 @@ export const make = Effect.fnUntraced(function* (options: {
             Messages.interactionTaken(twice, `the plugin ${entry.name}`),
           )
         }
-        const clash = taken(plugin, others())
+        const peers = [...others()]
+        const clash = taken(plugin, peers)
         if (clash !== undefined) return yield* Effect.fail(clash.error)
         for (const command of Contributions.commands(plugin.contributions)) {
           yield* Contributions.validateCommand(command).pipe(
@@ -845,6 +862,8 @@ export const make = Effect.fnUntraced(function* (options: {
             ),
           )
         }
+        const overLimit = commandLimit(plugin, peers)
+        if (overLimit !== undefined) return yield* Effect.fail(overLimit)
       }),
     )
     if (Exit.isFailure(built)) {
@@ -1010,23 +1029,34 @@ export const make = Effect.fnUntraced(function* (options: {
         if (plan.failures === "refuse") break
       }
       // With `keep` the running version of a plugin that failed to rebuild stays, so a new version that took one of its
-      // tool names or interaction ids would shadow it. That new version fails as well, and the check runs again for the version it keeps.
+      // tool names or interaction ids would shadow it, or could push the combined slash command menu over Discord's
+      // limit. That new version fails as well, and the check runs again for the version it keeps.
       for (let clashed = plan.failures === "keep"; clashed;) {
         clashed = false
         const failedNames = new Set(failed.map(({ name }) => name))
         const kept = [...current.values()].filter(
           ({ name }) => !replaced.has(name) || failedNames.has(name),
         )
+        const accepted: Array<Loaded> = []
         for (const result of built) {
           const clash = taken(result.plugin, kept)
-          if (clash === undefined) continue
+          const overLimit =
+            clash === undefined
+              ? commandLimit(result.plugin, [...kept, ...accepted])
+              : undefined
+          if (clash === undefined && overLimit === undefined) {
+            accepted.push(result.plugin)
+            continue
+          }
           built.splice(built.indexOf(result), 1)
           yield* result.dispose
           failed.push({
             name: result.plugin.name,
             error: yield* options.scrubBuildError(
-              [result.plugin.entry.settings, clash.holder.entry.settings],
-              clash.error,
+              clash !== undefined
+                ? [result.plugin.entry.settings, clash.holder.entry.settings]
+                : result.plugin.entry.settings,
+              clash !== undefined ? clash.error : overLimit!,
             ),
           })
           clashed = true

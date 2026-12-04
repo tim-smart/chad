@@ -337,6 +337,16 @@ export interface Rest {
    * calls from the moment it arrives. With a path, only the requests whose path matches it wait.
    */
   readonly hold: (token: string, path?: RegExp) => () => void
+  /**
+   * Fails the next `count` requests matching `method` and `path`. A number replies with that HTTP status;
+   * `"drop"` destroys the socket after receiving the request, as a lost response after Discord applied it.
+   */
+  readonly failNext: (
+    method: string,
+    path: RegExp,
+    outcome: number | "drop",
+    count?: number,
+  ) => void
   /** Puts a message in its channel's history, as one that was sent while no gateway carried it, for the catch-up. */
   readonly sent: (message: Posted) => void
   readonly close: () => Promise<void>
@@ -356,6 +366,22 @@ export const rest = async (): Promise<Rest> => {
     histories.set(channel, history)
   }
   const refused = new Map<string, number>()
+  const failures: Array<{
+    readonly method: string
+    readonly path: RegExp
+    readonly outcome: number | "drop"
+    remaining: number
+  }> = []
+  const consumeFailure = (call: RestCall) => {
+    const index = failures.findIndex(
+      (rule) => rule.method === call.method && rule.path.test(call.path),
+    )
+    if (index === -1) return undefined
+    const rule = failures[index]!
+    rule.remaining--
+    if (rule.remaining <= 0) failures.splice(index, 1)
+    return rule.outcome
+  }
   const held = new Map<
     string,
     { readonly path: RegExp | undefined; readonly released: Promise<void> }
@@ -538,7 +564,16 @@ export const rest = async (): Promise<Rest> => {
         body,
       }
       const respond = () => {
-        const [status, json] = answer(call)
+        const failed = consumeFailure(call)
+        if (failed === "drop") {
+          response.destroy()
+          changes.changed()
+          return
+        }
+        const [status, json] =
+          failed !== undefined
+            ? ([failed, { code: 0, message: `${failed}: failed` }] as const)
+            : answer(call)
         response.writeHead(status, { "content-type": "application/json" })
         response.end(JSON.stringify(json))
         changes.changed()
@@ -550,11 +585,8 @@ export const rest = async (): Promise<Rest> => {
           ? undefined
           : hold.released
       if (waiting === undefined) {
-        const [status, json] = answer(call)
         calls.push(call)
-        response.writeHead(status, { "content-type": "application/json" })
-        response.end(JSON.stringify(json))
-        changes.changed()
+        respond()
       } else {
         calls.push(call)
         changes.changed()
@@ -601,6 +633,9 @@ export const rest = async (): Promise<Rest> => {
         held.delete(token)
         release()
       }
+    },
+    failNext: (method, path, outcome, count = 1) => {
+      failures.push({ method, path, outcome, remaining: count })
     },
     close: () =>
       new Promise((resolve) => {

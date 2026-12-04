@@ -193,7 +193,7 @@ export default Plugin.make(
 
 Discord lists commands from loaded plugins alongside chad's built-ins. Anyone who can see a command can select it, but only an owner can run its handler. Typing `/build 42` as a message doesn't invoke the plugin, and local connections have no command menu. If Discord still lists a command after its plugin is disabled, the owner gets a private reply that it's unavailable.
 
-Use 1 to 32 lowercase letters, digits, underscores, or hyphens for the command name. Give it a description of 1 to 100 characters. Discord allows 100 global slash commands per application, including chad's six built-ins. Keep the combined menu within that limit or Discord will reject the update. A command can return a message, open a form, or defer its reply and use `Chat.followUp` later.
+Use 1 to 32 lowercase letters, digits, underscores, or hyphens for the command name. Give it a description of 1 to 100 characters. Discord allows 100 global slash commands per application, including chad's six built-ins; chad rejects a plugin load or apply that exceeds that limit. A command can return a message, open a form, or defer its reply and use `Chat.followUp` later.
 
 ## Buttons
 

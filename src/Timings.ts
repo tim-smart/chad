@@ -52,6 +52,10 @@ export interface Timings {
   readonly messageRetention: Duration.Duration
   /** Catch-up after a fresh identify, how far back a session counts as active. */
   readonly catchUpWindow: Duration.Duration
+  /** Discord slash command registration, initial backoff after a transient REST failure. */
+  readonly commandRetryBase: Duration.Duration
+  /** Discord slash command registration, maximum backoff between retries. */
+  readonly commandRetryMax: Duration.Duration
   /** Status message, least time between two edits. */
   readonly statusEditInterval: Duration.Duration
   /** `chad health`, time the daemon has to answer the ping. */
@@ -107,6 +111,8 @@ export const defaults: Timings = {
   messagePoll: Duration.seconds(1),
   messageRetention: Duration.days(1),
   catchUpWindow: Duration.days(7),
+  commandRetryBase: Duration.seconds(2),
+  commandRetryMax: Duration.minutes(1),
   statusEditInterval: Duration.seconds(2),
   healthPing: Duration.seconds(2),
   cliAnswer: Duration.seconds(2),

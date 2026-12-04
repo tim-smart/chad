@@ -44,6 +44,9 @@ export const all = ChatInteraction.group(
   Mention,
 )
 
+/** Discord's global limit on slash commands per application. */
+export const limit = 100
+
 export type PluginCommands = ReadonlyArray<ChatInteraction.Command<string>>
 
 /** Starts with the first complete plugin menu, replayed for connections added later. */
