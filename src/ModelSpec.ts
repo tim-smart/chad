@@ -348,7 +348,6 @@ export const sessionModels = (
         (spec) => Antigravity.model(spec.model, effortOf(spec)),
       )
     case "claude":
-      // Claude Code signs in on its own, and clanka starts it for each model, so there is no client to share.
       return models(Layer.empty, (spec) =>
         ClaudeAgent.model(spec.model, { effort: spec.effort }),
       )

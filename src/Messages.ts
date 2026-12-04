@@ -792,10 +792,7 @@ export const loginFailed = (reason: string) =>
 export const loginRaced =
   "a daemon started during the login, run chad login again"
 
-/**
- * `chad login` and `chad setup` when the model in force needs no login of chad's. A Claude model's sign-in is Claude
- * Code's, which chad does not hold.
- */
+/** `chad login` and `chad setup` when the model in force needs no login of chad's. */
 export const loginNotNeeded = (spec: string) =>
   onClaudeCode(spec)
     ? `The model ${spec} uses Claude Code's sign-in, which chad does not hold. Run \`claude auth login\` in the container to sign in.`

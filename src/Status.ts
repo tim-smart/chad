@@ -92,11 +92,9 @@ const logins: Record<ModelState["login"], string> = {
   "not-needed": "needs no login",
 }
 
-/** A model's login state as `chad status` and `chad model` write it. A Claude model's is Claude Code's sign-in. */
+/** A model's login state as `chad status` and `chad model` write it. */
 export const login = (state: ModelState) =>
-  state.login === "not-needed" && onClaudeCode(state.spec)
-    ? "uses Claude Code's sign-in"
-    : logins[state.login]
+  onClaudeCode(state.spec) ? "uses Claude Code's sign-in" : logins[state.login]
 
 /** The model and the login state, as one line. */
 const model = (state: ModelState | undefined) =>

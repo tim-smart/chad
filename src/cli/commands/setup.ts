@@ -99,7 +99,6 @@ export const setup = Command.make(
     const current = (yield* listed).find(({ kind }) => kind === "discord")
     // The running daemon's model, whose environment can differ from this shell's, and the files' with none.
     const login = yield* Login.inForce(command)
-    const kind = login.login ?? "codex"
 
     // With no terminal, an answer that is neither given nor stored fails before anything changes.
     if (!terminal) {
@@ -233,7 +232,8 @@ export const setup = Command.make(
     }
 
     // The model login, which `--skip-login` skips. A model that needs none has nothing to skip.
-    if (login.state === "not-needed")
+    const kind = login.login
+    if (kind === undefined)
       return yield* Console.log(Messages.loginNotNeeded(login.spec))
     if (skipLogin) return yield* Console.log(Messages.setupLoginSkipped(kind))
     if (login.state === "logged-in")

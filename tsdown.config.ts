@@ -26,7 +26,8 @@ export default defineConfig([
   },
   {
     ...shared,
-    // Every other command. It carries its packages with it, except the Claude SDK, which only the daemon loads.
+    // Every other command. It carries its packages with it, except the Claude SDK, which it loads from node_modules
+    // for a Claude model.
     entry: { "cli.bundle": "src/cli.ts" },
     deps: {
       alwaysBundle: [/./],
