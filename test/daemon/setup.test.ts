@@ -108,8 +108,8 @@ test("with no terminal and no daemon, setup names every missing flag and changes
   expect(patched.map((call) => call.body)).toEqual([{ flags: 1 << 19 }])
 
   // A run after the first with no flags, or a blank owner, asks nothing, keeps every answer and names the bot, never the
-  // token.
-  const again = await setup(["--owner", " "], {
+  // token. A model that needs no login says so, with no login to skip.
+  const again = await setup(["--owner", " ", "--skip-login"], {
     CHAD_OPENAI_API_KEY: "sk-test",
   })
   expect(again).toMatchObject({

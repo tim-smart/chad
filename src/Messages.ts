@@ -6,7 +6,7 @@ import * as BundledNames from "./BundledNames.ts"
 import * as Connections from "./Connections.ts"
 import type * as Failed from "./daemon/Failed.ts"
 import type { Format } from "./daemon/Format.ts"
-import type { LoginKind } from "./ModelText.ts"
+import { type LoginKind, onClaudeCode } from "./ModelText.ts"
 import type * as Repo from "./Repo.ts"
 
 /** The start-up check found no data directory. */
@@ -792,13 +792,14 @@ export const loginFailed = (reason: string) =>
 export const loginRaced =
   "a daemon started during the login, run chad login again"
 
-/** `chad login` when the model in force needs no login. */
+/**
+ * `chad login` and `chad setup` when the model in force needs no login of chad's. A Claude model's sign-in is Claude
+ * Code's, which chad does not hold.
+ */
 export const loginNotNeeded = (spec: string) =>
-  `The model ${spec} needs no login.`
-
-/** `chad login` when the model in force is a Claude model, whose sign-in is Claude Code's and never chad's. */
-export const loginClaudeCode = (spec: string) =>
-  `The model ${spec} runs on Claude Code's own sign-in, which chad does not hold. Run \`claude auth login\` in the container to sign in.`
+  onClaudeCode(spec)
+    ? `The model ${spec} uses Claude Code's sign-in, which chad does not hold. Run \`claude auth login\` in the container to sign in.`
+    : `The model ${spec} needs no login.`
 
 /** `chad login` when the login did not complete. */
 export const loginCliFailed = (reason: string) =>

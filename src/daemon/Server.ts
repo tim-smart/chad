@@ -179,10 +179,7 @@ export const modelCommand = (
   Effect.gen(function* () {
     if (ModelSpec.isShow(request)) {
       const state = yield* modelState(account)
-      return ModelSpec.shown(
-        account.models.settings(),
-        Status.logins[state.login],
-      )
+      return ModelSpec.shown(account.models.settings(), Status.login(state))
     }
     const login = account.login.login(prompt.print, prompt.leader).pipe(
       Effect.asVoid,

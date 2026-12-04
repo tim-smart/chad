@@ -1,4 +1,5 @@
 import * as Messages from "./Messages.ts"
+import { onClaudeCode } from "./ModelText.ts"
 import type { ModelState, Report } from "./Rpcs.ts"
 
 /**
@@ -84,17 +85,22 @@ const connections = (list: ReadonlyArray<Connection> = []) =>
     (connection) => `connection: ${connection.name} (${connection.kind})`,
   )
 
-/** A login state as `chad status` and `chad model` write it. */
-export const logins: Record<ModelState["login"], string> = {
+const logins: Record<ModelState["login"], string> = {
   "logged-in": "logged in",
   "logged-out": "not logged in",
   pending: "login pending",
   "not-needed": "needs no login",
 }
 
+/** A model's login state as `chad status` and `chad model` write it. A Claude model's is Claude Code's sign-in. */
+export const login = (state: ModelState) =>
+  state.login === "not-needed" && onClaudeCode(state.spec)
+    ? "uses Claude Code's sign-in"
+    : logins[state.login]
+
 /** The model and the login state, as one line. */
 const model = (state: ModelState | undefined) =>
-  state === undefined ? [] : [`model: ${state.spec} (${logins[state.login]})`]
+  state === undefined ? [] : [`model: ${state.spec} (${login(state)})`]
 
 const files = (version: string, volume: string | undefined) =>
   `version: chad ${version}, volume ${volume === undefined ? "not written yet" : `written by chad ${volume}`}`

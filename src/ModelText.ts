@@ -47,6 +47,9 @@ export const loginOf = (
   return undefined
 }
 
+/** Whether a setting runs on Claude Code, whose sign-in is its own and never chad's. */
+export const onClaudeCode = (text: string) => text.split("/", 1)[0] === "claude"
+
 /** The word of a flag of `chad model` and `/model` that clears its override. */
 export const clear = "none"
 

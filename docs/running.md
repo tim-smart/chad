@@ -183,8 +183,8 @@ docker exec -it chad chad model claude/claude-opus-5-5/high
 
 `chad model` makes a trial request first, and stores nothing when Claude Code is signed out or refuses the model. The
 sign-in is kept in `/data/home/.claude/` on the volume, so it survives a restart and an upgrade of the image, and
-`chad backup` carries it unless you pass `--no-home`. `claude auth logout` clears it. `chad login` signs in nothing
-for a Claude model, and says to run `claude auth login`.
+`chad backup` carries it unless you pass `--no-home`. `claude auth logout` clears it. `chad login`, `chad setup`,
+`chad model` and `chad status` say a Claude model uses Claude Code's sign-in, and point at `claude auth login`.
 
 - An `ANTHROPIC_API_KEY` in the container's environment reaches Claude Code and wins over the subscription, so its
   requests are billed to the key.

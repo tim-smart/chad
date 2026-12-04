@@ -232,10 +232,10 @@ export const setup = Command.make(
       )
     }
 
-    // The model login, which `--skip-login` skips.
-    if (skipLogin) return yield* Console.log(Messages.setupLoginSkipped(kind))
+    // The model login, which `--skip-login` skips. A model that needs none has nothing to skip.
     if (login.state === "not-needed")
       return yield* Console.log(Messages.loginNotNeeded(login.spec))
+    if (skipLogin) return yield* Console.log(Messages.setupLoginSkipped(kind))
     if (login.state === "logged-in")
       return yield* Console.log(Messages.loggedIn(kind))
     // A login another command started is left to finish there, and setup offers no second one.
