@@ -167,22 +167,25 @@ clients and could block on your account.
 
 ### Claude
 
-chad can run on the models of a Claude subscription through Claude Code, which the image ships as `claude`. chad holds
-no Claude sign-in of its own: Claude Code signs in, and chad runs it. Sign in once from a shell:
+chad can run on the models of a Claude subscription through Claude Code. The image does not ship it, and chad holds no
+Claude sign-in of its own: you install Claude Code on the volume, it signs in, and chad runs it. Install it and sign in
+once from a shell:
 
 ```sh
+docker exec -it chad bash -c 'curl -fsSL https://claude.ai/install.sh | bash -s stable'
 docker exec -it chad claude auth login
 ```
 
-It prints a link. Open it, approve with the account that holds the subscription, and paste the code it shows at the
+The installer puts `claude` in `/data/home/.local/bin`, which is on chad's PATH, and `stable` is the channel that runs
+about a week behind the latest release. `claude auth login` prints a link. Open it, approve with the account that holds the subscription, and paste the code it shows at the
 prompt. Then pick a model and its effort, for example:
 
 ```sh
 docker exec -it chad chad model claude/claude-opus-5-5/high
 ```
 
-`chad model` makes a trial request first, and stores nothing when Claude Code is signed out or refuses the model. The
-sign-in is kept in `/data/home/.claude/` on the volume, so it survives a restart and an upgrade of the image, and
+`chad model` makes a trial request first, and stores nothing when Claude Code is missing, too old, signed out or
+refuses the model. The sign-in is kept in `/data/home/.claude/` on the volume, so it survives a restart and an upgrade of the image, and
 `chad backup` carries it unless you pass `--no-home`. `claude auth logout` clears it. `chad login`, `chad setup`,
 `chad model` and `chad status` say a Claude model uses Claude Code's sign-in, and point at `claude auth login`.
 
@@ -191,7 +194,9 @@ sign-in is kept in `/data/home/.claude/` on the volume, so it survives a restart
 - Each live session runs one Claude Code process until it goes idle, a running sub-agent another, and a summary, a
   thread's title and a trial request each start a short one. Several busy threads at once need more memory than the
   other providers.
-- Claude Code's version is the one the image ships, and moves with chad's upgrades. It does not update itself.
+- Claude Code lives in `/data/home/.local/` on the volume, so it survives an upgrade of the image and updates itself.
+  `claude update` moves it now, and `claude install <version>` puts an older one back if an update breaks chad's turns.
+  chad needs Claude Code 2.1.248 or later.
 - A turn that reaches the subscription's usage limit fails as a model error, with no time it resets.
 - Claude models have no fast mode.
 

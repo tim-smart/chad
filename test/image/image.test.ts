@@ -66,7 +66,7 @@ const installGlobal = [
 describe("installs, PATH and the caches", () => {
   it("what is installed on the volume is there in the next container, and nothing there shadows a tool of the image", () => {
     const flags = ["--volume", volume() + ":/data"]
-    const tools = ["git", "chad", "claude", "node", "npm", "rg"]
+    const tools = ["git", "chad", "node", "npm", "rg"]
     output(
       [
         installGlobal,
@@ -84,21 +84,18 @@ describe("installs, PATH and the caches", () => {
     )
     // Another container on the same volume, as after the first was replaced.
     expect(
-      lines(
-        "chad-tool && dropped && claude --version && uv tool dir --bin && uv tool dir",
-        { flags },
-      ),
+      lines("chad-tool && dropped && uv tool dir --bin && uv tool dir", {
+        flags,
+      }),
     ).toEqual([
       "an npm global",
       "a dropped binary",
-      expect.stringMatching(/ \(Claude Code\)$/),
       "/data/home/.local/bin",
       expect.stringMatching(/^\/data\/home\//),
     ])
     expect(onPath(tools, { flags })).toEqual([
       "/usr/bin/git",
       "/usr/local/bin/chad",
-      "/usr/local/bin/claude",
       "/usr/local/bin/node",
       "/usr/local/bin/npm",
       "/usr/bin/rg",

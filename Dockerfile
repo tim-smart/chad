@@ -25,10 +25,9 @@ COPY scripts/examples.ts ./scripts/examples.ts
 # The build's last step writes the examples to plugins/ and makes the self-link node_modules/chad -> .., which is what
 # makes `import { Plugin } from "chad"` resolve from /data/repo/node_modules.
 RUN pnpm run build && chmod +x bin/chad.js
-# The checks the image's CI makes: one effect, the Claude Code of the machine's platform runs, and clanka's Claude
-# module still imports.
+# The checks the image's CI makes: one effect, no Claude platform binary, and clanka's Claude module still imports.
 RUN test "$(find node_modules -name package.json -path '*/node_modules/effect/package.json' | wc -l)" = 1 \
- && node_modules/.pnpm/@anthropic-ai+claude-agent-sdk-linux-$(node -p process.arch)@*/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude --version \
+ && test -z "$(find node_modules/.pnpm -maxdepth 1 -name '@anthropic-ai+claude-agent-sdk-*')" \
  && node --input-type=module -e 'await import("clanka/ClaudeAgent"); console.log("clanka/ClaudeAgent imports")'
 
 FROM ${NODE}
@@ -68,18 +67,12 @@ COPY --from=build /opt/chad/plugins /opt/chad/plugins
 COPY skills /opt/chad/skills
 # The starter skills, which a new repo's first commit copies into work/skills/.
 COPY starter-skills /opt/chad/starter-skills
-# Claude Code is the binary the Claude SDK pins, on PATH, so that clanka runs it and the owner signs in with it.
-RUN ln -s /opt/chad/bin/chad.js /usr/local/bin/chad \
- && ln -s /opt/chad/node_modules/.pnpm/@anthropic-ai+claude-agent-sdk-linux-$(node -p process.arch)@*/node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude /usr/local/bin/claude \
- && install -d -o node -g node /data
+RUN ln -s /opt/chad/bin/chad.js /usr/local/bin/chad && install -d -o node -g node /data
 # A login shell resets PATH from /etc/profile. This puts the volume's bin directories back, last, and only once.
 RUN printf '%s\n' 'for d in /data/home/.npm-global/bin /data/home/.local/bin /data/repo/live/node_modules/.bin; do case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d" ;; esac; done; export PATH' > /etc/profile.d/chad.sh
 # The volume's bin directories come last, so nothing installed there shadows the image's tools. The last one holds the
 # commands of the packages work/package.json names. `live` is repointed by each apply and revert, so it follows them.
-# Claude Code's binary belongs to root and moves only with the SDK, so its updater is off: it would otherwise install a
-# second copy on the volume.
 ENV CHAD_DATA=/data \
-    DISABLE_AUTOUPDATER=1 \
     HOME=/data/home \
     XDG_CACHE_HOME=/data/cache \
     NPM_CONFIG_CACHE=/data/cache/npm \

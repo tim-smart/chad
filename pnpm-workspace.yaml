@@ -6,9 +6,10 @@ enableGlobalVirtualStore: false
 allowBuilds:
   esbuild: true
 
-# The Claude SDK's platform package holds Claude Code (366 MB), which the `claude` provider runs. pnpm installs only the
-# one that matches the machine, and the image runs on glibc Linux, so the other platforms' packages are left out.
+# The Claude SDK's JavaScript stays because clanka imports it. Its platform binary (349 MB) does not.
 ignoredOptionalDependencies:
+  - "@anthropic-ai/claude-agent-sdk-linux-x64"
+  - "@anthropic-ai/claude-agent-sdk-linux-arm64"
   - "@anthropic-ai/claude-agent-sdk-linux-x64-musl"
   - "@anthropic-ai/claude-agent-sdk-linux-arm64-musl"
   - "@anthropic-ai/claude-agent-sdk-darwin-x64"
