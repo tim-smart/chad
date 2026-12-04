@@ -49,7 +49,7 @@ import { titleOf } from "./Title.ts"
  * - `openai`: `openai` with `CHAD_OPENAI_API_KEY`, the plain OpenAI API;
  * - `compat`: `openai-compat`, the endpoint and the key from the environment;
  * - `antigravity`: `antigravity`, over the one shared Antigravity sign-in;
- * - `claude`: `claude`, through the Claude Code in the image and its own sign-in, which chad never holds;
+ * - `claude`: `claude`, through the owner's own Claude Code on PATH and its own sign-in, which chad never holds;
  * - `other`: `copilot` and `xai`, which chad does not block and does not test.
  *
  * Every path is composed by hand in the same shape, with one client per session. The `claude` path has no client:
