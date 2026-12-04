@@ -1,5 +1,6 @@
 // Plugins handed to `runDaemon`, which the daemon builds as it builds a bundled plugin: what a plugin reaches, the
 // turns it starts, and its hooks' budgets.
+import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { Deferred, Effect, Layer, Option, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
@@ -316,7 +317,28 @@ test("an owner removed while a plugin's turn runs is not mentioned in its answer
   expect(answer?.body?.allowed_mentions).toMatchObject({ users: [] })
 })
 
-test("a plugin's button and slash command obey owners, dispatch to the reloaded plugin, and disabling it removes its command from Discord", async () => {
+const overflowCommands = (count: number) => `import { Effect } from "effect"
+import { ChatInteraction } from "effect/chat"
+import { Plugin } from "chad"
+
+const reply = Effect.succeed(ChatInteraction.respond({ markdown: "ok" }))
+const one = (i: number) => {
+  const name = \`extra_\${i}\`
+  return Plugin.interactions(
+    ChatInteraction.group(
+      ChatInteraction.command(name, { description: \`Run \${name}.\` }),
+    ),
+    { [name]: () => reply },
+  )
+}
+
+export default Plugin.make(
+  one(0),
+  ...Array.from({ length: ${count - 1} }, (_, i) => one(i + 1)),
+)
+`
+
+test("a plugin's button and slash command obey owners, dispatch to the reloaded plugin, enforce Discord's command limit, and recover menu updates after transient failures", async () => {
   const Approve = ChatInteraction.button("deploy-approve", {
     label: "Approve",
     value: Schema.String,
@@ -372,11 +394,14 @@ test("a plugin's button and slash command obey owners, dispatch to the reloaded 
   socket.receive(Discord.hello)
   await socket.sent(Discord.Op.identify, 1)
   socket.receive(Discord.ready(1, "session-1"))
+  const commandsPath = new RegExp(
+    `^/applications/${Discord.application}/commands$`,
+  )
   const registrations = (count: number) =>
-    running.discord.rest.called(
-      "PUT",
-      new RegExp(`^/applications/${Discord.application}/commands$`),
-      count,
+    running.discord.rest.called("PUT", commandsPath, count)
+  const namesOf = (call: Discord.RestCall | undefined) =>
+    ((call?.body as unknown as ReadonlyArray<{ name: string }>) ?? []).map(
+      ({ name }) => name,
     )
   const [initial] = await registrations(1)
   expect(initial?.body).toContainEqual(
@@ -429,11 +454,25 @@ test("a plugin's button and slash command obey owners, dispatch to the reloaded 
     _tag: "Respond",
     markdown: "v2 deployed 42",
   })
-  write(join(running.data, "repo/work"), {
+
+  // 6 built-ins + 1 from deploy + 94 from overflow = 101 -> refused; 93 -> 100 -> passes.
+  const work = join(running.data, "repo/work")
+  write(work, { "plugins/overflow.ts": overflowCommands(94) })
+  const refused = await running.chad(["check"])
+  expect(refused.code).toBe(1)
+  expect(refused.stderr).toContain(Messages.tooManyCommands(101, 100, 6))
+  write(work, { "plugins/overflow.ts": overflowCommands(93) })
+  expect((await running.chad(["check"])).code).toBe(0)
+  rmSync(join(work, "plugins/overflow.ts"))
+
+  // Disabling the plugin removes its command from Discord, retrying a transient 503 without reconnecting.
+  running.discord.rest.failNext("PUT", commandsPath, 503)
+  write(work, {
     "chad.json": JSON.stringify({ plugins: { deploy: { enabled: false } } }),
   })
   expect((await running.chad(["apply", "-m", "Disable deploy"])).code).toBe(0)
-  const [, disabled] = await registrations(2)
+  const [, failed, disabled] = await registrations(3)
+  expect(namesOf(failed)).not.toContain("deploy")
   expect(disabled?.body).toEqual(
     (initial!.body as unknown as Array<{ name: string }>).filter(
       ({ name }) => name !== "deploy",
@@ -445,115 +484,24 @@ test("a plugin's button and slash command obey owners, dispatch to the reloaded 
     visibility: "ephemeral",
   })
   expect(deployments).toEqual(["42", "42"])
-})
-
-const commandFile = (
-  prefix: string,
-  count: number,
-) => `import { Effect } from "effect"
-import { ChatInteraction } from "effect/chat"
-import { Plugin } from "chad"
-
-const reply = Effect.succeed(ChatInteraction.respond({ markdown: "ok" }))
-
-export default Plugin.make(
-  ${Array.from(
-    { length: count },
-    (_, i) =>
-      `Plugin.interactions(ChatInteraction.group(ChatInteraction.command("${prefix}_${i}", { description: "Run ${prefix}_${i}." })), { ${prefix}_${i}: () => reply })`,
-  ).join(",\n  ")},
-)
-`
-
-test("Discord retries a failed slash menu update without reconnecting, and still sends a corrective PUT if a menu reverts after a lost response", async () => {
-  const running = await scenario({
-    connections: [
-      {
-        name: "home",
-        kind: "discord",
-        token: "home-token",
-        owners: ["700000000000000001"],
-      },
-    ],
-  })
-  const socket = await running.discord.gateway.socket(0)
-  socket.receive(Discord.hello)
-  await socket.sent(Discord.Op.identify, 1)
-  socket.receive(Discord.ready(1, "session-1"))
-  const commandsPath = new RegExp(
-    `^/applications/${Discord.application}/commands$`,
-  )
-  const registrations = (count: number) =>
-    running.discord.rest.called("PUT", commandsPath, count)
-  const namesOf = (call: Discord.RestCall | undefined) =>
-    ((call?.body as unknown as ReadonlyArray<{ name: string }>) ?? []).map(
-      ({ name }) => name,
-    )
-
-  const [initial] = await registrations(1)
-  expect(namesOf(initial)).not.toContain("deploy_0")
-
-  // A transient 503 after an apply retries with backoff while the gateway stays connected.
-  running.discord.rest.failNext("PUT", commandsPath, 503, 1)
-  write(join(running.data, "repo/work"), {
-    "plugins/deploy.ts": commandFile("deploy", 1),
-  })
-  expect((await running.chad(["apply", "-m", "Add deploy"])).code).toBe(0)
-  const [, failed, retried] = await registrations(3)
-  expect(namesOf(failed)).toContain("deploy_0")
-  expect(namesOf(retried)).toContain("deploy_0")
-  expect(running.discord.gateway.sockets()).toHaveLength(1)
 
   // If a PUT's response is lost and the menu reverts to the previously confirmed list, chad still sends the corrective PUT.
-  running.discord.rest.failNext("PUT", commandsPath, "drop", 1)
+  running.discord.rest.failNext("PUT", commandsPath, "drop")
   const release = running.discord.rest.hold("home-token", commandsPath)
-  write(join(running.data, "repo/work"), {
-    "plugins/extra.ts": commandFile("extra", 1),
+  write(work, {
+    "chad.json": JSON.stringify({ plugins: { deploy: { enabled: true } } }),
   })
-  expect((await running.chad(["apply", "-m", "Add extra"])).code).toBe(0)
+  expect((await running.chad(["apply", "-m", "Enable deploy"])).code).toBe(0)
   const [, , , dropped] = await registrations(4)
-  expect(namesOf(dropped)).toContain("extra_0")
-  write(join(running.data, "repo/work"), {
-    "chad.json": JSON.stringify({ plugins: { extra: { enabled: false } } }),
+  expect(namesOf(dropped)).toContain("deploy")
+  write(work, {
+    "chad.json": JSON.stringify({ plugins: { deploy: { enabled: false } } }),
   })
-  expect((await running.chad(["apply", "-m", "Disable extra"])).code).toBe(0)
+  expect(
+    (await running.chad(["apply", "-m", "Disable deploy again"])).code,
+  ).toBe(0)
   release()
   const [, , , , reverted] = await registrations(5)
-  expect(namesOf(reverted)).toContain("deploy_0")
-  expect(namesOf(reverted)).not.toContain("extra_0")
+  expect(namesOf(reverted)).not.toContain("deploy")
   expect(running.discord.gateway.sockets()).toHaveLength(1)
-}, 60_000)
-
-test("enforcing Discord's 100-command limit refuses a plugin change that exceeds 100 combined commands and accepts 100", async () => {
-  const reply = Effect.succeed(ChatInteraction.respond({ markdown: "ok" }))
-  const layers = Array.from({ length: 50 }, (_, i) => {
-    const name = `alpha_${i}`
-    const group = ChatInteraction.group(
-      ChatInteraction.command(name, { description: `Run ${name}.` }),
-    )
-    return Plugin.interactions(group, { [name]: () => reply })
-  }) as [
-    Layer.Layer<never, unknown, Plugin.Services>,
-    ...Array<Layer.Layer<never, unknown, Plugin.Services>>,
-  ]
-  const alpha = Plugin.make(...layers)
-  const running = await scenario({
-    plugins: [{ name: "alpha", plugin: alpha }],
-  })
-  await running.logged("boot.ready")
-
-  // 6 built-ins + 50 from alpha + 45 from beta = 101 -> refused.
-  write(join(running.data, "repo/work"), {
-    "plugins/beta.ts": commandFile("beta", 45),
-  })
-  const refused = await running.chad(["apply", "-m", "Exceed command limit"])
-  expect(refused.code).toBe(1)
-  expect(refused.stderr).toContain(Messages.tooManyCommands(101, 100, 6))
-
-  // 6 built-ins + 50 from alpha + 44 from beta = 100 -> accepted.
-  write(join(running.data, "repo/work"), {
-    "plugins/beta.ts": commandFile("beta", 44),
-  })
-  const accepted = await running.chad(["apply", "-m", "Fit command limit"])
-  expect(accepted.code).toBe(0)
 }, 60_000)

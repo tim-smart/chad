@@ -338,14 +338,13 @@ export interface Rest {
    */
   readonly hold: (token: string, path?: RegExp) => () => void
   /**
-   * Fails the next `count` requests matching `method` and `path`. A number replies with that HTTP status;
+   * Fails the next request matching `method` and `path`. A number replies with that HTTP status;
    * `"drop"` destroys the socket after receiving the request, as a lost response after Discord applied it.
    */
   readonly failNext: (
     method: string,
     path: RegExp,
     outcome: number | "drop",
-    count?: number,
   ) => void
   /** Puts a message in its channel's history, as one that was sent while no gateway carried it, for the catch-up. */
   readonly sent: (message: Posted) => void
@@ -370,17 +369,13 @@ export const rest = async (): Promise<Rest> => {
     readonly method: string
     readonly path: RegExp
     readonly outcome: number | "drop"
-    remaining: number
   }> = []
   const consumeFailure = (call: RestCall) => {
     const index = failures.findIndex(
       (rule) => rule.method === call.method && rule.path.test(call.path),
     )
     if (index === -1) return undefined
-    const rule = failures[index]!
-    rule.remaining--
-    if (rule.remaining <= 0) failures.splice(index, 1)
-    return rule.outcome
+    return failures.splice(index, 1)[0]!.outcome
   }
   const held = new Map<
     string,
@@ -634,8 +629,8 @@ export const rest = async (): Promise<Rest> => {
         release()
       }
     },
-    failNext: (method, path, outcome, count = 1) => {
-      failures.push({ method, path, outcome, remaining: count })
+    failNext: (method, path, outcome) => {
+      failures.push({ method, path, outcome })
     },
     close: () =>
       new Promise((resolve) => {
