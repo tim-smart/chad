@@ -135,7 +135,7 @@ as in `/model openai/gpt-6-astra/high --fast on`, and `chad model` with no argum
 session uses the new setting from its next turn, with no restart.
 
 It applies to `openai` models, on the Codex login or with `CHAD_OPENAI_API_KEY`, and to the sub-agent and summarizer
-models with them. `openai-compat`, `antigravity`, `copilot` and `xai` have no fast mode: chad keeps the setting and sends no tier, and
+models with them. `openai-compat`, `antigravity`, `claude`, `copilot` and `xai` have no fast mode: chad keeps the setting and sends no tier, and
 `chad model` says it is ignored. It applies again when the main model moves back to `openai`.
 
 Turning it on makes a trial request with the tier set, and a model or an account that refuses it leaves the setting as
@@ -164,6 +164,40 @@ antigravity` clears it. Antigravity models have no fast mode.
 
 This uses the Antigravity app's OAuth client and Cloud Code's internal API, which Google does not offer for other
 clients and could block on your account.
+
+### Claude
+
+chad can run on the models of a Claude subscription through Claude Code. The image does not ship it, and chad holds no
+Claude sign-in of its own. Install Claude Code on the volume and sign it in once from a shell:
+
+```sh
+docker exec -it chad bash -c 'curl -fsSL https://claude.ai/install.sh | bash -s stable'
+docker exec -it chad claude auth login
+```
+
+The installer puts `claude` in `/data/home/.local/bin`, which is on chad's PATH, and `stable` is the channel that runs
+about a week behind the latest release. `claude auth login` prints a link. Open it, approve with the account that holds
+the subscription, and paste the code it shows at the prompt. Then pick a model and its effort, for example:
+
+```sh
+docker exec -it chad chad model claude/claude-opus-5-5/high
+```
+
+`chad model` makes a trial request first, and stores nothing when Claude Code is missing, too old, signed out or
+refuses the model. The sign-in is kept in `/data/home/.claude/` on the volume, so it survives a restart and an upgrade
+of the image, and `chad backup` carries it unless you pass `--no-home`. `claude auth logout` clears it.
+
+- An `ANTHROPIC_API_KEY` in the container's environment reaches Claude Code and wins over the subscription, so its
+  requests are billed to the key.
+- Each live session runs one Claude Code process until it goes idle, a running sub-agent another, and a summary, a
+  thread's title and a trial request each start a short one. Several busy threads at once need more memory than the
+  other providers.
+- Claude Code is on the volume, so it stays as it is when the image is upgraded or rolled back. Run `claude update` in
+  the container to update it. Whether it also updates itself while chad is the only thing running it has not been
+  checked. `claude install <version>` puts an older one back if an update breaks chad's turns. chad needs Claude Code
+  2.1.248 or later.
+- A turn that reaches the subscription's usage limit fails as a model error, with no time it resets.
+- Claude models have no fast mode.
 
 ### When chad freezes
 

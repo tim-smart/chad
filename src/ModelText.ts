@@ -36,16 +36,22 @@ export const main = (data: string, model: string | undefined) =>
 export const loginKinds = ["codex", "antigravity"] as const
 export type LoginKind = (typeof loginKinds)[number]
 
+/** The provider a setting names: the text before its first slash. */
+const providerOf = (text: string) => text.split("/", 1)[0]
+
 /** The login a setting's provider needs: Codex for `openai` with no API key, Antigravity for `antigravity`. */
 export const loginOf = (
   text: string,
   apiKey: string | undefined,
 ): LoginKind | undefined => {
-  const provider = text.split("/", 1)[0]
+  const provider = providerOf(text)
   if (provider === "openai" && apiKey === undefined) return "codex"
   if (provider === "antigravity") return "antigravity"
   return undefined
 }
+
+/** Whether a setting runs on Claude Code, whose sign-in is its own and never chad's. */
+export const onClaudeCode = (text: string) => providerOf(text) === "claude"
 
 /** The word of a flag of `chad model` and `/model` that clears its override. */
 export const clear = "none"
