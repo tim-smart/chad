@@ -270,7 +270,11 @@ export const login = Command.make(
     if (Option.isSome(which)) return yield* loginTo(which.value)
     const { spec, login } = yield* inForce("login")
     if (login === undefined) {
-      return yield* Console.log(Messages.loginNotNeeded(spec))
+      return yield* Console.log(
+        spec.split("/", 1)[0] === "claude"
+          ? Messages.loginClaudeCode(spec)
+          : Messages.loginNotNeeded(spec),
+      )
     }
     return yield* loginTo(login)
   }),

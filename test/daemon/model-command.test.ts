@@ -108,7 +108,7 @@ test("only an owner changes the model: a stranger's /model and an agent's chad m
   expect(model.calls()[1]?.body).not.toHaveProperty("service_tier")
 })
 
-test("with no daemon chad model tries the model itself, stores nothing when the trial fails, replaces state/model by rename so a write cut short leaves the old value, and a restart runs what it stored", async () => {
+test("with no daemon chad model tries the model itself, stores nothing when the trial fails or a Claude model has no Claude Code to run on, replaces state/model by rename so a write cut short leaves the old value, and a restart runs what it stored", async () => {
   const first = await scenario()
   await first.stop()
   const env = alone(first)
@@ -118,6 +118,15 @@ test("with no daemon chad model tries the model itself, stores nothing when the 
   expect(failed.code).toBe(1)
   expect(stored(first, "model")).toBeUndefined()
   first.model.failChecks(undefined)
+  // The CLI loads the Claude SDK on its own, and finds no Claude Code on an empty PATH.
+  const noClaude = await first.chad(["model", "claude/claude-test"], {
+    ...env,
+    PATH: "",
+    CLANKA_CLAUDE_PATH: undefined,
+  })
+  expect(noClaude.code).toBe(1)
+  expect(noClaude.stderr).toContain("Claude Code was not found")
+  expect(stored(first, "model")).toBeUndefined()
 
   const old = await first.chad(["model", "openai-compat/old"], env)
   expect(old.code).toBe(0)

@@ -3,6 +3,7 @@ import { OpenAiClient } from "@effect/ai-openai"
 import type { ThoughtLevel } from "clanka/AcpSessionStore"
 import * as Antigravity from "clanka/Antigravity"
 import { AntigravityAuth, toTokenStore } from "clanka/AntigravityAuth"
+import * as ClaudeAgent from "clanka/ClaudeAgent"
 import * as Codex from "clanka/Codex"
 import { CodexAuth } from "clanka/CodexAuth"
 import * as Copilot from "clanka/Copilot"
@@ -48,15 +49,18 @@ import { titleOf } from "./Title.ts"
  * - `openai`: `openai` with `CHAD_OPENAI_API_KEY`, the plain OpenAI API;
  * - `compat`: `openai-compat`, the endpoint and the key from the environment;
  * - `antigravity`: `antigravity`, over the one shared Antigravity sign-in;
+ * - `claude`: `claude`, through the Claude Code in the image and its own sign-in, which chad never holds;
  * - `other`: `copilot` and `xai`, which chad does not block and does not test.
  *
- * Every path is composed by hand in the same shape, with one client per session.
+ * Every path is composed by hand in the same shape, with one client per session. The `claude` path has no client:
+ * each model drives Claude Code on its own.
  */
 
 /** The URL of the Codex model endpoint. clanka hardcodes it, and a test rewrites its host. */
 export const codexUrl = "https://chatgpt.com/backend-api/codex"
 
-export type Path = "codex" | "openai" | "compat" | "antigravity" | "other"
+export type Path =
+  "codex" | "openai" | "compat" | "antigravity" | "claude" | "other"
 
 /** A model setting that can run. */
 export interface Spec {
@@ -74,7 +78,7 @@ export interface Endpoint {
   readonly openaiApiKey: string | undefined
 }
 
-/** A setting, or why it cannot run: `claude`, a value that does not parse, or `openai-compat` with no URL. */
+/** A setting, or why it cannot run: a value that does not parse, or `openai-compat` with no URL. */
 export const parse = (
   text: string,
   endpoint: Endpoint,
@@ -83,8 +87,6 @@ export const parse = (
   if (Option.isNone(parsed)) return Result.fail(Messages.modelUnparsable(text))
   const { provider, model, effort } = parsed.value
   switch (provider) {
-    case "claude":
-      return Result.fail(Messages.modelClaudeRefused)
     case "openai-compat":
       return endpoint.openaiApiUrl === undefined
         ? Result.fail(Messages.modelCompatNoUrl)
@@ -98,6 +100,7 @@ export const parse = (
         path: endpoint.openaiApiKey === undefined ? "codex" : "openai",
       })
     case "antigravity":
+    case "claude":
       return Result.succeed({ text, provider, model, effort, path: provider })
     case "copilot":
     case "xai":
@@ -343,6 +346,11 @@ export const sessionModels = (
           Antigravity.AntigravityClient.make,
         ),
         (spec) => Antigravity.model(spec.model, effortOf(spec)),
+      )
+    case "claude":
+      // Claude Code signs in on its own, and clanka starts it for each model, so there is no client to share.
+      return models(Layer.empty, (spec) =>
+        ClaudeAgent.model(spec.model, { effort: spec.effort }),
       )
     case "other":
       // clanka's own clients, with their own logins over the token store and no key or header.
