@@ -391,6 +391,32 @@ const line = (job: typeof Listed.Type) => {
   return `- **${job.name}**: ${schedule}. ${state}${failures}.`
 }
 
+/**
+ * As many lines as fit in one message, from the front, then a line counting the rest. Only lines that can be shown
+ * are measured, so the work is bounded by the message and not by the list.
+ */
+const fit = (
+  lines: ReadonlyArray<string>,
+  fits: (markdown: string) => boolean,
+) => {
+  let shown = 0
+  let prefix = ""
+  while (shown < lines.length) {
+    const next = shown === 0 ? lines[0]! : `${prefix}\n${lines[shown]!}`
+    if (!fits(next)) break
+    prefix = next
+    shown++
+  }
+  if (shown === lines.length) return prefix
+  const text = (count: number) =>
+    [
+      ...lines.slice(0, count),
+      `…and ${lines.length - count} more. Ask me for the full list.`,
+    ].join("\n")
+  while (shown > 0 && !fits(text(shown))) shown--
+  return text(shown)
+}
+
 const Command = ChatInteraction.command("cron", {
   description: "List the scheduled cron jobs.",
 })
@@ -415,18 +441,11 @@ const command = Plugin.interactions(
         const { limits, measure } = yield* Effect.orDie(
           chat.descriptor(invoked.thread.platform),
         )
-        const lines = jobs.map(line)
-        let shown = lines.length
-        const text = (count: number) =>
-          [
-            ...lines.slice(0, count),
-            ...(count < lines.length
-              ? [`…and ${lines.length - count} more. Ask me for the full list.`]
-              : []),
-          ].join("\n")
-        while (shown > 0 && measure(text(shown)) > limits.messageLength) shown--
         return ChatInteraction.respond({
-          markdown: text(shown),
+          markdown: fit(
+            jobs.map(line),
+            (text) => measure(text) <= limits.messageLength,
+          ),
           visibility: "ephemeral",
         })
       }),
