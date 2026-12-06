@@ -38,7 +38,7 @@ It also doesn't ask for passwords in chat. When it needs a key or a one-off code
 
 ## In the box
 
-In DMs, just message chad. In server channels, an `@mention` opens an auto-titled thread where follow-ups need no mention (use `/mention off` for mention-free channels). Running turns post a live status message with a **Stop** button, and new messages steer an active turn. Built-in slash commands: `/new`, `/stop`, `/status`, `/model`, `/safe`, and `/mention`.
+In DMs, just message chad. In server channels, an `@mention` opens an auto-titled thread where follow-ups need no mention (use `/mention off` for mention-free channels). Running turns post a live status message with a **Stop** button, and new messages steer an active turn. Built-in slash commands: `/new`, `/stop`, `/status`, `/model`, `/safe`, and `/mention`. The `cron` plugin adds `/cron`, which privately lists the scheduled jobs.
 
 - **Plugins:** `cron`, `send-file`, `send-message`, `request-secret`, `request-mcp-login`, and `asphodel` (optional long-term memory, off by default). They use the public plugin API, and their source is in `/data/repo/examples/`.
 - **Models:** `/model` switches live after a trial request. chad runs on a ChatGPT Codex login by default, or on the OpenAI API, an OpenAI-compatible endpoint, or [Google Antigravity](./docs/running.md#antigravity).

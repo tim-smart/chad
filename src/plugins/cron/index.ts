@@ -12,7 +12,7 @@ import {
   Semaphore,
 } from "effect"
 import { Tool, Toolkit } from "effect/ai"
-import { Chat, ChatThread } from "effect/chat"
+import { Chat, ChatInteraction, ChatThread } from "effect/chat"
 import { KeyValueStore } from "effect/persistence"
 import * as Plugin from "../../Plugin.ts"
 import {
@@ -252,47 +252,7 @@ const handlers = tools.toLayer(
             return `Created "${job.name}". Next run: ${yield* next(job, schedule.success)}.`
           }),
         ),
-      cronList: () =>
-        cron.locked(
-          Effect.gen(function* () {
-            const jobs = yield* cron.all
-            const timers = new Map(
-              (yield* turns.scheduled()).map((timer) => [timer.name, timer]),
-            )
-            const now = DateTime.toEpochMillis(yield* DateTime.now)
-            return jobs.map((job) => {
-              const zone = Jobs.zoneOf(job, cron.zone)
-              const timer = timers.get(Jobs.timerName(job))
-              // An enabled one-shot past its time with no timer fired, and its outcome never reached cron.
-              const fired =
-                job.enabled &&
-                job.at !== undefined &&
-                job.at <= now &&
-                timer === undefined
-              return {
-                name: job.name,
-                prompt: Jobs.unwrap(job),
-                ...(job.at === undefined
-                  ? {}
-                  : { at: Jobs.show(DateTime.makeUnsafe(job.at), zone) }),
-                ...(job.cron === undefined ? {} : { cron: job.cron }),
-                timezone: zone,
-                timezoneGiven: job.timezone !== undefined,
-                thread: job.thread,
-                enabled: job.enabled,
-                notify: job.notify,
-                failures: job.failures,
-                ...(job.pausedBy === undefined
-                  ? {}
-                  : { pausedBy: job.pausedBy }),
-                ...(job.enabled && timer !== undefined
-                  ? { nextRun: Jobs.show(timer.nextRun, zone) }
-                  : {}),
-                ...(fired ? { note: "fired, outcome not recorded" } : {}),
-              }
-            })
-          }),
-        ),
+      cronList: () => cron.locked(listed(cron, turns)),
       cronUpdate: (input) =>
         cron.locked(
           Effect.gen(function* () {
@@ -368,6 +328,108 @@ const handlers = tools.toLayer(
             return "queued"
           }),
         ),
+    })
+  }),
+)
+
+/** Every job as `cronList` returns it, by name. */
+const listed = Effect.fnUntraced(function* (
+  cron: Cron["Service"],
+  turns: Turns["Service"],
+) {
+  const jobs = yield* cron.all
+  const timers = new Map(
+    (yield* turns.scheduled()).map((timer) => [timer.name, timer]),
+  )
+  const now = DateTime.toEpochMillis(yield* DateTime.now)
+  return jobs.map((job): typeof Listed.Type => {
+    const zone = Jobs.zoneOf(job, cron.zone)
+    const timer = timers.get(Jobs.timerName(job))
+    // An enabled one-shot past its time with no timer fired, and its outcome never reached cron.
+    const fired =
+      job.enabled &&
+      job.at !== undefined &&
+      job.at <= now &&
+      timer === undefined
+    return {
+      name: job.name,
+      prompt: Jobs.unwrap(job),
+      ...(job.at === undefined
+        ? {}
+        : { at: Jobs.show(DateTime.makeUnsafe(job.at), zone) }),
+      ...(job.cron === undefined ? {} : { cron: job.cron }),
+      timezone: zone,
+      timezoneGiven: job.timezone !== undefined,
+      thread: job.thread,
+      enabled: job.enabled,
+      notify: job.notify,
+      failures: job.failures,
+      ...(job.pausedBy === undefined ? {} : { pausedBy: job.pausedBy }),
+      ...(job.enabled && timer !== undefined
+        ? { nextRun: Jobs.show(timer.nextRun, zone) }
+        : {}),
+      ...(fired ? { note: "fired, outcome not recorded" } : {}),
+    }
+  })
+})
+
+/** One job as a line of the `/cron` answer. */
+const line = (job: typeof Listed.Type) => {
+  const schedule =
+    job.cron === undefined
+      ? `once at ${job.at}`
+      : `\`${job.cron}\` in ${job.timezone}`
+  const state = !job.enabled
+    ? `paused${job.pausedBy === undefined ? "" : ` (${job.pausedBy})`}`
+    : job.nextRun !== undefined
+      ? `next run ${job.nextRun}`
+      : (job.note ?? "no run scheduled")
+  const failures =
+    job.enabled && job.failures > 0
+      ? `, ${job.failures} failed ${job.failures === 1 ? "run" : "runs"} in a row`
+      : ""
+  return `- **${job.name}**: ${schedule}. ${state}${failures}.`
+}
+
+const Command = ChatInteraction.command("cron", {
+  description: "List the scheduled cron jobs.",
+})
+
+/** `/cron`: the jobs, privately, as many as fit in one message. */
+const commands = ChatInteraction.group(Command)
+const command = Plugin.interactions(
+  commands,
+  Effect.gen(function* () {
+    const cron = yield* Cron
+    const turns = yield* Turns
+    const chat = yield* Chat.Chat
+    return commands.of({
+      cron: Effect.fnUntraced(function* (invoked) {
+        const jobs = yield* cron.locked(listed(cron, turns))
+        if (jobs.length === 0) {
+          return ChatInteraction.respond({
+            markdown: "No cron jobs are scheduled.",
+            visibility: "ephemeral",
+          })
+        }
+        const { limits, measure } = yield* Effect.orDie(
+          chat.descriptor(invoked.thread.platform),
+        )
+        const lines = jobs.map(line)
+        let shown = lines.length
+        const text = (count: number) =>
+          [
+            ...lines.slice(0, count),
+            ...(count < lines.length
+              ? [`…and ${lines.length - count} more. Ask me for the full list.`]
+              : []),
+          ].join("\n")
+        while (shown > 0 && measure(text(shown)) > limits.messageLength) shown--
+        return ChatInteraction.respond({
+          markdown: text(shown),
+          visibility: "ephemeral",
+        })
+      }),
     })
   }),
 )
@@ -537,6 +599,7 @@ const reconcile = Effect.fnUntraced(function* (cron: Cron["Service"]) {
 export default Plugin.make(
   Layer.mergeAll(
     Plugin.toolkit(tools).pipe(Layer.provide(handlers)),
+    command,
     Plugin.prompt(() => Effect.succeed(chunk)),
     Plugin.beforeTurn((turn) =>
       Effect.flatMap(Cron, (cron) =>

@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { ChatError, ChatThread } from "effect/chat"
 import { expect, test } from "vitest"
 import { bundled } from "../../dist/Bundled.js"
-import { scenario, type Scenario } from "../support/driver.ts"
+import { owner, scenario, type Scenario } from "../support/driver.ts"
 import { printed, runs } from "../support/model.ts"
 import { execute } from "../support/database.ts"
 import { eventually, posted, prompted, rows, says } from "../support/owner.ts"
@@ -92,9 +92,18 @@ test("a job created with cronCreate is listed with its next run, runs in its thr
   ])
 })
 
-test("three failed runs in a row pause a recurring job with the pause line and cancel its timer, and once resumed a run whose thread is gone pauses it at once", async () => {
+test("three failed runs in a row pause a recurring job with the pause line and cancel its timer, /cron shows the owner the schedule privately, and once resumed a run whose thread is gone pauses it at once", async () => {
   const running = await scenario({ plugins })
   const { fakes, chat } = running
+  await running.logged("boot.ready")
+  const thread = await fakes.chat.makeThread("direct")
+  const schedule = () =>
+    Effect.runPromise(running.command(thread, "cron", owner, ""))
+  expect(await schedule()).toMatchObject({
+    _tag: "Respond",
+    markdown: "No cron jobs are scheduled.",
+    visibility: "ephemeral",
+  })
   await fakes.model.script([
     runs(
       'console.log(await cronCreate({ name: "news", prompt: "Read the news.", cron: "0 9 * * *" })); for (let i = 0; i < 3; i++) console.log(await cronRun({ name: "news" }))',
@@ -104,7 +113,6 @@ test("three failed runs in a row pause a recurring job with the pause line and c
     { status: 400 },
     { status: 400 },
   ])
-  const thread = await fakes.chat.makeThread("direct")
   await says(running, thread, "run the news job three times")
   expect(printed((await fakes.model.received(2))[1])[0]).toContain(
     "queued\nqueued\nqueued",
@@ -134,6 +142,13 @@ test("three failed runs in a row pause a recurring job with the pause line and c
   await fakes.model.received(3)
   expect(jobs(running)["news"]).toMatchObject({ enabled: true, failures: 0 })
   expect(timers(running)).toEqual(["news"])
+  expect(await schedule()).toMatchObject({
+    _tag: "Respond",
+    markdown: expect.stringMatching(
+      /^- \*\*news\*\*: `0 9 \* \* \*` in \S+\. next run \S+\.$/,
+    ),
+    visibility: "ephemeral",
+  })
   await Effect.runPromise(
     chat.failNext(
       "post",
