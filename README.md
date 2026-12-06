@@ -26,7 +26,7 @@ Everything you customize lives in one git repo at `/data/repo/work`:
   persona.md    the persona in the system prompt
 ```
 
-Plugins can add tools, Discord buttons and forms, prompts, hooks, and background jobs. Changes stay a draft until `chad apply`, which formats, type-checks, bundles, and validates them before it commits. Broken code is rejected while the live daemon keeps running, and passing changes hot-swap on the next turn with no restart. [`skills/self-edit/SKILL.md`](./skills/self-edit/SKILL.md) has the details.
+Plugins can add tools, Discord slash commands, buttons and forms, prompts, hooks, and background jobs. Changes stay a draft until `chad apply`, which formats, type-checks, bundles, and validates them before it commits. Broken code is rejected while the live daemon keeps running, and passing changes hot-swap on the next turn with no restart. [`skills/self-edit/SKILL.md`](./skills/self-edit/SKILL.md) has the details.
 
 If chad still paints itself into a corner, `chad revert` rolls back to any earlier apply, and `/safe on` loads nothing from the repo so you can fix things from Discord or the shell.
 
@@ -38,7 +38,7 @@ It also doesn't ask for passwords in chat. When it needs a key or a one-off code
 
 ## In the box
 
-In DMs, just message chad. In server channels, an `@mention` opens an auto-titled thread where follow-ups need no mention (use `/mention off` for mention-free channels). Running turns post a live status message with a **Stop** button, and new messages steer an active turn. Built-in slash commands: `/new`, `/stop`, `/status`, `/model`, `/safe`, and `/mention`.
+In DMs, just message chad. In server channels, an `@mention` opens an auto-titled thread where follow-ups need no mention (use `/mention off` for mention-free channels). Running turns post a live status message with a **Stop** button, and new messages steer an active turn. Built-in slash commands: `/new`, `/stop`, `/status`, `/model`, `/safe`, and `/mention`. The `cron` plugin adds `/cron`, which privately lists the scheduled jobs.
 
 - **Plugins:** `cron`, `send-file`, `send-message`, `request-secret`, `request-mcp-login`, and `asphodel` (optional long-term memory, off by default). They use the public plugin API, and their source is in `/data/repo/examples/`.
 - **Models:** `/model` switches live after a trial request. chad runs on a ChatGPT Codex login by default, or on the OpenAI API, an OpenAI-compatible endpoint, or [Google Antigravity](./docs/running.md#antigravity).

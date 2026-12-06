@@ -5,12 +5,29 @@ import { JsonDiscordWSCodecLive } from "dfx/DiscordGateway/DiscordWS"
 import { DispatchHook } from "dfx/DiscordGateway/Shard/DispatchHook"
 import { ShardStateStore } from "dfx/DiscordGateway/Shard/StateStore"
 import { MemoryShardStoreLive } from "dfx/DiscordGateway/ShardStore"
-import { DiscordREST, DiscordRESTLive } from "dfx/DiscordREST"
+import {
+  DiscordREST,
+  type DiscordRESTError,
+  DiscordRESTLive,
+} from "dfx/DiscordREST"
 import { MemoryRateLimitStoreLive } from "dfx/RateLimit"
-import { Deferred, Effect, Exit, Layer, Queue, Redacted, Scope } from "effect"
+import {
+  Cause,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Queue,
+  Redacted,
+  Scope,
+  Stream,
+} from "effect"
 import { KeyValueStore } from "effect/persistence"
 import { Socket } from "effect/socket"
 import { intents } from "../Discord.ts"
+import { Timings } from "../Timings.ts"
 import * as CatchUp from "./CatchUp.ts"
 import * as Chats from "./Chats.ts"
 import type { Connection } from "./Connection.ts"
@@ -147,54 +164,96 @@ const connected = (connection: Connection) =>
   )
 
 /**
- * Sets the bot's slash commands to chad's once per start of the connection, at its first `READY` or `RESUMED`. A start
- * on stored shard state resumes and gets no `READY`, so a restart that ships new commands still sets them. `READY`
- * names the application, and after a `RESUMED` it is read from Discord. The call replaces the whole list Discord holds
- * for the application. A failure is logged, the next `READY` or `RESUMED` tries again, and the typed commands still
- * work.
+ * Whether a registration that failed may pass when it is sent again. Only Discord refusing the request, a 4xx, will
+ * not. dfx waits out a 429 itself.
+ */
+const transient = (error: DiscordRESTError) =>
+  error._tag !== "ErrorResponse" || error.response.status === 408
+
+/**
+ * Sets the bot's slash commands to chad's and the loaded plugins', once the gateway is up and the plugins' first menu
+ * is in, and again whenever a swap leaves a menu Discord does not hold. The call replaces the whole list Discord holds
+ * for the application. A failure is logged, and one that may pass is sent again after a wait that doubles each time.
+ * chad's own commands still work typed.
  */
 const commands = (connection: Connection) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const gateway = yield* DiscordGateway
       const rest = yield* DiscordREST
-      let registered = false
-      const register = <E>(application: Effect.Effect<string, E>) =>
-        Effect.suspend(() => {
-          if (registered) return Effect.void
-          registered = true
-          return application.pipe(
-            Effect.flatMap((id) =>
-              rest.bulkSetApplicationCommands(id, [
-                ...DiscordChat.commandRequests(SlashCommands.all),
-              ]),
+      const menus = yield* SlashCommands.Menus
+      const timings = yield* Timings
+      const updates = yield* Queue.sliding<void>(1)
+      const refresh = Queue.offer(updates, undefined)
+      let menu: SlashCommands.PluginCommands | undefined
+      let up = false
+      let application: string | undefined
+      let sent: string | undefined
+      /** Sends the menu when Discord may not hold it, and says whether a send that failed is worth another. */
+      const send = Effect.gen(function* () {
+        if (!up || menu === undefined) return false
+        const requests = DiscordChat.commandRequests(
+          SlashCommands.all.add(...menu),
+        )
+        const key = JSON.stringify(requests)
+        if (key === sent) return false
+        application ??= (yield* rest.getMyApplication()).id
+        // Cleared before the call: when Discord applies it and the answer is lost, a revert to the menu before it is
+        // still sent.
+        sent = undefined
+        yield* rest.bulkSetApplicationCommands(application, [...requests])
+        sent = key
+        return false
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.as(
+            Effect.logWarning(
+              "The slash commands could not be registered",
+              cause,
             ),
-            Effect.asVoid,
-            Effect.catchCause((cause) =>
-              Effect.sync(() => {
-                registered = false
-              }).pipe(
-                Effect.andThen(
-                  Effect.logWarning(
-                    "The slash commands could not be registered",
-                    cause,
-                  ),
-                ),
-              ),
-            ),
-            Effect.annotateLogs("connection", connection.name),
-          )
-        })
-      yield* Effect.forkScoped(
-        gateway.handleDispatch("READY", (ready) =>
-          register(Effect.succeed(ready.application.id)),
+            Option.exists(Cause.findErrorOption(cause), transient),
+          ),
         ),
+        Effect.annotateLogs("connection", connection.name),
+      )
+      // One call at a time, and the next sends the newest menu. A newer menu, a `READY` or a `RESUMED` cuts the wait
+      // after a failure short.
+      yield* Effect.gen(function* () {
+        let backoff: Duration.Duration | undefined
+        for (;;) {
+          yield* backoff === undefined
+            ? Queue.take(updates)
+            : Effect.timeoutOption(Queue.take(updates), backoff)
+          backoff = (yield* send)
+            ? Duration.min(
+                backoff === undefined
+                  ? timings.commandRetryBase
+                  : Duration.times(backoff, 2),
+                timings.commandRetryMax,
+              )
+            : undefined
+        }
+      }).pipe(Effect.forkScoped)
+      yield* menus.pipe(
+        Stream.runForEach((commands) => {
+          menu = commands
+          return refresh
+        }),
+        Effect.forkScoped,
+      )
+      yield* Effect.forkScoped(
+        gateway.handleDispatch("READY", (ready) => {
+          up = true
+          application = ready.application.id
+          return refresh
+        }),
         { startImmediately: true },
       )
       yield* Effect.forkScoped(
-        gateway.handleDispatch("RESUMED", () =>
-          register(rest.getMyApplication().pipe(Effect.map(({ id }) => id))),
-        ),
+        gateway.handleDispatch("RESUMED", () => {
+          up = true
+          return refresh
+        }),
         { startImmediately: true },
       )
     }),

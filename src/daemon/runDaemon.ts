@@ -17,8 +17,10 @@ import {
   FileSystem,
   Layer,
   Option,
+  PubSub,
   Result,
   Scope,
+  Stream,
 } from "effect"
 import {
   Chat,
@@ -76,6 +78,7 @@ import * as Packages from "./Packages.ts"
 import * as Server from "./Server.ts"
 import * as SessionEntity from "./SessionEntity.ts"
 import * as Timers from "./Timers.ts"
+import * as SlashCommands from "./SlashCommands.ts"
 import * as Sessions from "./Sessions.ts"
 import * as Spawner from "./Spawner.ts"
 import * as Storage from "./Storage.ts"
@@ -423,11 +426,20 @@ const boot = Effect.fnUntraced(function* (
   // two connections can share one. A session finds the `Chat` of a connection by the connection's name.
   // The requests of `requestOnce`, which a form's submit answers. They live as long as this daemon, and no longer.
   const once = Once.make(inputs.timings.onceWait)
+  const menus = yield* PubSub.sliding<SlashCommands.PluginCommands>({
+    capacity: 1,
+    replay: 1,
+  })
+  const menuLayer = Layer.succeed(SlashCommands.Menus, Stream.fromPubSub(menus))
   const running = yield* Chats.make((connection, live) =>
     inputs
       .chat(connection)
       .pipe(
-        Layer.provide([Handler.layer(live), Handler.interactions(live, once)]),
+        Layer.provide([
+          Handler.layer(live),
+          Handler.interactions(live, once),
+          menuLayer,
+        ]),
       ),
   )
   // The notices outside a turn post through the connections, and "Problems" lists their keys from here on.
@@ -645,7 +657,7 @@ const boot = Effect.fnUntraced(function* (
     active: (name) => host?.active(name) ?? false,
     whenActive: (name) =>
       Effect.flatMap(Deferred.await(loaded), (host) => host.whenActive(name)),
-    // A click for a plugin that comes before the plugins are up waits for them.
+    // A plugin interaction that comes before the plugins are up waits for them.
     interactions: {
       click: (event) =>
         Effect.flatMap(Deferred.await(loaded), (host) =>
@@ -654,6 +666,10 @@ const boot = Effect.fnUntraced(function* (
       submit: (event) =>
         Effect.flatMap(Deferred.await(loaded), (host) =>
           host.interactions.submit(event),
+        ),
+      command: (event) =>
+        Effect.flatMap(Deferred.await(loaded), (host) =>
+          host.interactions.command(event),
         ),
     },
   }
@@ -844,6 +860,7 @@ const boot = Effect.fnUntraced(function* (
     lookup: PluginSettings.lookup(volume.data, environment.variables, fs),
     scrubBuildError,
     reserved: Handler.ownIds,
+    publishCommands: (commands) => PubSub.publish(menus, commands),
     owners: () =>
       running
         .list()

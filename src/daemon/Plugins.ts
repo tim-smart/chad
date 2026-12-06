@@ -34,6 +34,7 @@ import {
 import type { Timings } from "../Timings.ts"
 import { Turns } from "../Turns.ts"
 import * as Contributions from "./Contributions.ts"
+import * as SlashCommands from "./SlashCommands.ts"
 import * as Loader from "./Loader.ts"
 import * as Logger from "./Logger.ts"
 import type * as Notices from "./Notices.ts"
@@ -267,17 +268,17 @@ export class Plugins extends Context.Service<
      */
     readonly whenActive: (name: string) => Effect.Effect<void>
     /**
-     * Runs the handler a plugin registered for the click's or submit's id, on the version loaded when it arrives,
-     * and gives its answer. The caller checks that an owner sent it. While a swap of the plugin runs, it waits for the
-     * new version. An id no plugin holds, a handler that fails and a value that no longer decodes are answered `ack`,
-     * or `close` for a submit.
+     * Runs the registered handler after any swap of its plugin. The caller checks ownership. A click or submit
+     * without an answer gets `ack` or `close`; a stale command or one whose handler fails gets a private message.
      */
     readonly interactions: Pick<
       ChatInteraction.Handler["Service"],
-      "click" | "submit"
+      "click" | "submit" | "command"
     >
   }
 >()("chad/Plugins") {}
+
+const unavailable = SlashCommands.privately(Messages.commandUnavailable)
 
 /** The host with no plugin, for a daemon that is given none. */
 export const empty: Plugins["Service"] = {
@@ -312,6 +313,7 @@ export const empty: Plugins["Service"] = {
   interactions: {
     click: () => Effect.succeed(ChatInteraction.ack),
     submit: () => Effect.succeed(ChatInteraction.close),
+    command: () => Effect.succeed(unavailable),
   },
 }
 
@@ -344,6 +346,9 @@ export const make = Effect.fnUntraced(function* (options: {
   readonly owners: () => ReadonlyArray<string>
   /** The button, select, form and slash command ids chad holds itself, which no plugin may take. */
   readonly reserved: ReadonlySet<string>
+  readonly publishCommands?: (
+    commands: SlashCommands.PluginCommands,
+  ) => Effect.Effect<unknown>
   /** The owner's timezone, which a plugin reads as `DateTime.CurrentTimeZone` and gets at load. */
   readonly timezone: () => string
   readonly timings: Timings
@@ -380,6 +385,11 @@ export const make = Effect.fnUntraced(function* (options: {
     [...current.values()].sort((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     )
+  const commands = () =>
+    loaded().flatMap((plugin) => Contributions.commands(plugin.contributions))
+  const publishCommands = Effect.suspend(
+    () => options.publishCommands?.(commands()) ?? Effect.void,
+  )
   let skipped: Array<Skipped> = []
   const ready = yield* Deferred.make<void>()
   let generation = 0
@@ -681,8 +691,14 @@ export const make = Effect.fnUntraced(function* (options: {
     },
   ]
 
-  /** The first of a version's names that one of `others` holds, with the holder and the load error that names it. */
-  const taken = (plugin: Loaded, others: Iterable<Loaded>) => {
+  /**
+   * Why a version cannot load next to `others`, as its load error: the first of its names that one of them holds, with
+   * the holder, or a slash command menu that would pass Discord's limit with it.
+   */
+  const taken = (
+    plugin: Loaded,
+    others: Iterable<Loaded>,
+  ): { readonly holder?: Loaded; readonly error: string } | undefined => {
     const list = [...others]
     for (const space of spaces) {
       for (const name of space.names(plugin)) {
@@ -695,7 +711,14 @@ export const make = Effect.fnUntraced(function* (options: {
         }
       }
     }
-    return undefined
+    const builtIn = SlashCommands.all.definitions.size
+    const total = [plugin, ...list].reduce(
+      (sum, each) => sum + Contributions.commands(each.contributions).length,
+      builtIn,
+    )
+    return total > SlashCommands.limit
+      ? { error: Messages.tooManyCommands(total, SlashCommands.limit, builtIn) }
+      : undefined
   }
 
   const build = Effect.fnUntraced(function* (
@@ -806,7 +829,8 @@ export const make = Effect.fnUntraced(function* (options: {
         }
         yield* ended.value
         // A tool name that clanka holds, or an interaction id that chad holds or the plugin registered twice, fails the
-        // load, as does either name held by a plugin loaded before. The error names who has it.
+        // load, as does either name held by a plugin loaded before. The error names who has it. So does a slash command
+        // Discord would refuse, and one that takes the menu past Discord's limit.
         for (const space of spaces) {
           for (const name of space.names(plugin)) {
             if (space.reserved.has(name)) {
@@ -821,6 +845,13 @@ export const make = Effect.fnUntraced(function* (options: {
         if (twice !== undefined) {
           return yield* Effect.fail(
             Messages.interactionTaken(twice, `the plugin ${entry.name}`),
+          )
+        }
+        for (const command of Contributions.commands(plugin.contributions)) {
+          yield* SlashCommands.validate(command).pipe(
+            Effect.mapError((error) =>
+              Messages.invalidPluginCommand(command.id, error.message),
+            ),
           )
         }
         const clash = taken(plugin, others())
@@ -990,22 +1021,27 @@ export const make = Effect.fnUntraced(function* (options: {
         if (plan.failures === "refuse") break
       }
       // With `keep` the running version of a plugin that failed to rebuild stays, so a new version that took one of its
-      // tool names or interaction ids would shadow it. That new version fails as well, and the check runs again for the version it keeps.
+      // tool names or interaction ids would shadow it, or could push the combined slash command menu over Discord's
+      // limit. That new version fails as well, and the check runs again for the version it keeps.
       for (let clashed = plan.failures === "keep"; clashed;) {
         clashed = false
         const failedNames = new Set(failed.map(({ name }) => name))
         const kept = [...current.values()].filter(
           ({ name }) => !replaced.has(name) || failedNames.has(name),
         )
+        const accepted: Array<Loaded> = []
         for (const result of built) {
-          const clash = taken(result.plugin, kept)
-          if (clash === undefined) continue
+          const clash = taken(result.plugin, [...kept, ...accepted])
+          if (clash === undefined) {
+            accepted.push(result.plugin)
+            continue
+          }
           built.splice(built.indexOf(result), 1)
           yield* result.dispose
           failed.push({
             name: result.plugin.name,
             error: yield* options.scrubBuildError(
-              [result.plugin.entry.settings, clash.holder.entry.settings],
+              [result.plugin.entry.settings, clash.holder?.entry.settings],
               clash.error,
             ),
           })
@@ -1146,6 +1182,7 @@ export const make = Effect.fnUntraced(function* (options: {
             yield* options.notices.clear(skippedKey(plugin.name))
           }
           generation++
+          yield* publishCommands
           return {
             swapped: built.map(({ plugin }) => plugin.name),
             removed,
@@ -1245,6 +1282,7 @@ export const make = Effect.fnUntraced(function* (options: {
     yield* skip(name, message, true)
   }
   for (const plugin of loaded()) yield* activate(plugin)
+  yield* publishCommands
   yield* Deferred.succeed(ready, undefined)
 
   /**
@@ -1400,13 +1438,20 @@ export const make = Effect.fnUntraced(function* (options: {
         ),
   )
 
-  /** Answers a click or a submit with its plugin's handler, or with `unanswered` when no handler runs to an answer. */
-  const interaction = <A>(unanswered: A) =>
+  const kind = {
+    ButtonClicked: "button",
+    SelectChanged: "select",
+    ModalSubmitted: "modal",
+    CommandInvoked: "command",
+  } as const
+  const interaction = <A>(unanswered: A, failed = unanswered) =>
     Effect.fnUntraced(function* (event: ChatInteraction.Interaction) {
       const held = () => {
         for (const plugin of current.values()) {
           const registered = plugin.contributions.interactions.find(
-            ({ definition }) => definition.id === event.id,
+            ({ definition }) =>
+              definition.id === event.id &&
+              definition.kind === kind[event._tag],
           )
           if (registered !== undefined) return { plugin, registered }
         }
@@ -1423,7 +1468,7 @@ export const make = Effect.fnUntraced(function* (options: {
         found = held()
       }
       if (found === undefined || found.plugin.retired !== undefined) {
-        yield* Effect.logWarning("No plugin holds the id of a click").pipe(
+        yield* Effect.logWarning("No plugin handles this interaction").pipe(
           Effect.annotateLogs({ interaction: event.id }),
         )
         return unanswered
@@ -1443,7 +1488,7 @@ export const make = Effect.fnUntraced(function* (options: {
       if (Exit.isSuccess(outcome.exit)) return outcome.exit.value as A
       if (!Cause.hasInterruptsOnly(outcome.exit.cause)) {
         yield* Effect.logError(
-          "A click handler of the plugin failed",
+          "A plugin interaction handler failed",
           outcome.exit.cause,
         ).pipe(
           Effect.annotateLogs({ interaction: event.id }),
@@ -1451,7 +1496,7 @@ export const make = Effect.fnUntraced(function* (options: {
           Logger.ownConsole,
         )
       }
-      return unanswered
+      return failed
     })
 
   return Plugins.of({
@@ -1495,6 +1540,10 @@ export const make = Effect.fnUntraced(function* (options: {
     interactions: {
       click: interaction<ChatInteraction.ClickReply>(ChatInteraction.ack),
       submit: interaction<ChatInteraction.SubmitReply>(ChatInteraction.close),
+      command: interaction<ChatInteraction.CommandReply>(
+        unavailable,
+        SlashCommands.privately(Messages.commandFailed),
+      ),
     },
   })
 })
