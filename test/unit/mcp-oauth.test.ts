@@ -264,7 +264,8 @@ it("validates oauth.authorizationParams, merges prompt tokens while dropping con
     })!
 
   // Without authorizationParams, the SDK URL is unchanged; completing sign-in binds to that config.
-  const plain = targetWith()
+  const mapsScopes = ["https://www.googleapis.com/auth/maps"]
+  const plain = targetWith(undefined, mapsScopes)
   const plainLink = new URL(await Effect.runPromise(oauth.begin(plain)))
   expect(plainLink.searchParams.has("access_type")).toBe(false)
   expect(plainLink.searchParams.has("prompt")).toBe(false)
@@ -272,12 +273,13 @@ it("validates oauth.authorizationParams, merges prompt tokens while dropping con
     oauth.finish(plain, await fake.approve(plainLink.toString())),
   )
   expect(oauth.signedIn(plain)).toBe(true)
-  expect(oauth.signedIn(targetWith({}))).toBe(true)
+  expect(oauth.signedIn(targetWith({}, mapsScopes))).toBe(true)
 
-  // Adding authorizationParams invalidates the old binding and adds the configured params alongside SDK params.
-  const offline = targetWith({ access_type: "offline", prompt: "consent" }, [
-    "https://www.googleapis.com/auth/maps",
-  ])
+  // Adding authorizationParams (with identical scopes) invalidates the old binding and adds the configured params alongside SDK params.
+  const offline = targetWith(
+    { access_type: "offline", prompt: "consent" },
+    mapsScopes,
+  )
   expect(oauth.signedIn(offline)).toBe(false)
   const link = new URL(await Effect.runPromise(oauth.begin(offline)))
   expect(link.searchParams.get("access_type")).toBe("offline")
