@@ -202,8 +202,14 @@ const errorCodeOf = (response: Response): Promise<string | undefined> =>
  * What a server's stored sign-in is bound to: its URL and every value of its `oauth` block. A server whose URL or
  * block changed has another binding, and what was stored under the old one is never sent for it.
  */
-const bindingOf = ({ url, oauth }: Target) =>
-  createHash("sha256")
+const bindingOf = ({ url, oauth }: Target) => {
+  const params =
+    oauth.authorizationParams === undefined
+      ? []
+      : Object.entries(oauth.authorizationParams)
+          .filter((entry): entry is [string, string] => entry[1] !== undefined)
+          .sort(([a], [b]) => a.localeCompare(b))
+  return createHash("sha256")
     .update(
       JSON.stringify([
         url,
@@ -211,9 +217,12 @@ const bindingOf = ({ url, oauth }: Target) =>
         oauth.clientSecret ?? null,
         oauth.redirectUrl,
         oauth.scopes ?? null,
+        // Omitted when empty so servers without authorizationParams keep their stored binding on upgrade.
+        ...(params.length === 0 ? [] : [params]),
       ]),
     )
     .digest("hex")
+}
 
 const Json = Schema.Record(Schema.String, Schema.Unknown)
 
@@ -253,36 +262,42 @@ const noRegistration = "does not support dynamic client registration"
 /** The SDK's words for a server that answers 401 to the token a refresh has just given. */
 const stillUnauthorized = "Server returned 401 after successful authentication"
 
-/** Google's OAuth 2.0 authorization endpoints, which only issue a refresh token when offline access is requested. */
-const googleAuthorizationEndpoints = new Set([
-  "https://accounts.google.com/o/oauth2/v2/auth",
-  "https://accounts.google.com/o/oauth2/auth",
-])
+const promptTokens = (value: string) =>
+  value.split(/\s+/).filter((token) => token !== "")
 
 /**
- * Adds Google's offline-access parameters when the SDK's authorization URL targets a Google authorization endpoint.
- * Google omits refresh tokens unless `access_type=offline` is set, and re-authorizing an existing grant also requires
- * `prompt=consent`.
+ * Applies configured `oauth.authorizationParams` to the SDK-built authorization URL. Only `access_type` and `prompt`
+ * are applied, keeping SDK-managed parameters under SDK control. Compatible `prompt` tokens are merged across repeated
+ * parameters, and `none` is dropped when combined with interactive tokens per OpenID Connect Core §3.1.2.1.
  */
-const authorizationUrlFor = (url: URL): URL => {
+const authorizationUrlFor = (
+  url: URL,
+  params: McpFile.AuthorizationParams | undefined,
+): URL => {
+  const accessType = params?.access_type?.trim()
+  const requestedPrompts =
+    params?.prompt === undefined ? [] : promptTokens(params.prompt)
   if (
-    url.username !== "" ||
-    url.password !== "" ||
-    !googleAuthorizationEndpoints.has(`${url.origin}${url.pathname}`)
+    (accessType === undefined || accessType === "") &&
+    requestedPrompts.length === 0
   )
     return url
   const next = new URL(url)
-  next.searchParams.set("access_type", "offline")
-  const prompts = [
-    ...new Set(
-      next.searchParams
-        .getAll("prompt")
-        .flatMap((value) => value.split(/\s+/))
-        .filter((token) => token !== ""),
-    ),
-  ]
-  if (!prompts.includes("consent")) prompts.push("consent")
-  next.searchParams.set("prompt", prompts.join(" "))
+  if (accessType !== undefined && accessType !== "")
+    next.searchParams.set("access_type", accessType)
+  if (requestedPrompts.length > 0) {
+    if (requestedPrompts.every((token) => token === "none")) {
+      next.searchParams.set("prompt", "none")
+    } else {
+      const prompts = [
+        ...new Set([
+          ...next.searchParams.getAll("prompt").flatMap(promptTokens),
+          ...requestedPrompts,
+        ]),
+      ].filter((token) => token !== "none")
+      next.searchParams.set("prompt", prompts.join(" "))
+    }
+  }
   return next
 }
 
@@ -686,7 +701,7 @@ export const make = Effect.fnUntraced(function* (options: {
           refused.add(name)
           throw lost("no-refresh-token")
         }
-        sign.url = authorizationUrlFor(url)
+        sign.url = authorizationUrlFor(url, oauth.authorizationParams)
       },
       saveCodeVerifier: (verifier) => {
         pass(verifier)

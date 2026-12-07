@@ -3,8 +3,17 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js"
-import { Duration, Effect, FileSystem, Layer, Logger, References } from "effect"
+import {
+  Duration,
+  Effect,
+  FileSystem,
+  Layer,
+  Logger,
+  Option,
+  References,
+} from "effect"
 import { expect, it, onTestFinished } from "vitest"
+import * as McpFile from "../../src/McpFile.ts"
 import * as McpOAuth from "../../src/daemon/McpOAuth.ts"
 import * as OAuth from "../support/oauth.ts"
 
@@ -176,7 +185,7 @@ it("a refusal that drops the sign-in is logged once and kept for the status, whe
   }
 })
 
-it("adds offline access and consent to Google's authorization endpoints without changing other parameters or non-Google endpoints", async () => {
+it("validates oauth.authorizationParams, merges prompt tokens while dropping conflicting none, preserves SDK parameters, and updates the sign-in binding", async () => {
   const fake = await OAuth.make({
     client: { id: "google-client", secret: "google-secret" },
   })
@@ -188,65 +197,130 @@ it("adds offline access and consent to Google's authorization endpoints without 
       Effect.provide(NodeServices.layer),
     ),
   )
-  const begin = (scopes?: ReadonlyArray<string>) =>
-    Effect.runPromise(
-      oauth.begin(
-        oauth.target("google-maps", {
-          config: { type: "http", url: fake.url },
-          oauth: {
-            clientId: "google-client",
-            clientSecret: "google-secret",
-            redirectUrl: "https://chad.example.com/oauth/callback",
-            ...(scopes === undefined ? {} : { scopes }),
+
+  const parse = (authorizationParams: unknown) =>
+    McpFile.parse(
+      JSON.stringify({
+        mcpServers: {
+          "google-maps": {
+            url: fake.url,
+            oauth: {
+              clientId: "google-client",
+              clientSecret: "google-secret",
+              redirectUrl: "https://chad.example.com/oauth/callback",
+              authorizationParams,
+            },
           },
-          values: new Map(),
-        })!,
-      ),
+        },
+      }),
     )
 
-  // Both trusted Google endpoints get access_type=offline and prompt=consent while preserving SDK and endpoint params.
-  fake.authorizeAt("https://accounts.google.com/o/oauth2/v2/auth")
-  const v2 = new URL(await begin(["https://www.googleapis.com/auth/maps"]))
-  expect(`${v2.origin}${v2.pathname}`).toBe(
-    "https://accounts.google.com/o/oauth2/v2/auth",
+  // Unsupported keys (including SDK-managed params) and blank values fail config validation.
+  for (const invalid of [
+    { state: "forged" },
+    { code_challenge: "forged" },
+    { accessType: "offline" },
+    { access_type: "" },
+    { prompt: "   " },
+  ]) {
+    expect(parse(invalid)._tag).toBe("Malformed")
+  }
+
+  // Supported keys parse and expand ${NAME} references.
+  const parsed = parse({ access_type: "${ACCESS_TYPE}", prompt: "consent" })
+  expect(parsed._tag).toBe("File")
+  if (parsed._tag !== "File") return
+  const resolved = await Effect.runPromise(
+    McpFile.resolveServer(
+      parsed.file.get("google-maps")!,
+      (name) =>
+        Effect.succeed(
+          name === "ACCESS_TYPE"
+            ? Option.some({ value: "offline", from: "store" as const })
+            : Option.none(),
+        ),
+      data,
+    ),
   )
-  expect(v2.searchParams.get("access_type")).toBe("offline")
-  expect(v2.searchParams.getAll("prompt")).toEqual(["consent"])
-  expect(v2.searchParams.get("response_type")).toBe("code")
-  expect(v2.searchParams.get("client_id")).toBe("google-client")
-  expect(v2.searchParams.get("redirect_uri")).toBe(
+  expect(resolved.oauth?.authorizationParams).toEqual({
+    access_type: "offline",
+    prompt: "consent",
+  })
+
+  const targetWith = (
+    authorizationParams?: McpFile.AuthorizationParams,
+    scopes?: ReadonlyArray<string>,
+  ) =>
+    oauth.target("google-maps", {
+      config: { type: "http", url: fake.url },
+      oauth: {
+        clientId: "google-client",
+        clientSecret: "google-secret",
+        redirectUrl: "https://chad.example.com/oauth/callback",
+        ...(scopes === undefined ? {} : { scopes }),
+        ...(authorizationParams === undefined ? {} : { authorizationParams }),
+      },
+      values: new Map(),
+    })!
+
+  // Without authorizationParams, the SDK URL is unchanged; completing sign-in binds to that config.
+  const plain = targetWith()
+  const plainLink = new URL(await Effect.runPromise(oauth.begin(plain)))
+  expect(plainLink.searchParams.has("access_type")).toBe(false)
+  expect(plainLink.searchParams.has("prompt")).toBe(false)
+  await Effect.runPromise(
+    oauth.finish(plain, await fake.approve(plainLink.toString())),
+  )
+  expect(oauth.signedIn(plain)).toBe(true)
+  expect(oauth.signedIn(targetWith({}))).toBe(true)
+
+  // Adding authorizationParams invalidates the old binding and adds the configured params alongside SDK params.
+  const offline = targetWith({ access_type: "offline", prompt: "consent" }, [
+    "https://www.googleapis.com/auth/maps",
+  ])
+  expect(oauth.signedIn(offline)).toBe(false)
+  const link = new URL(await Effect.runPromise(oauth.begin(offline)))
+  expect(link.searchParams.get("access_type")).toBe("offline")
+  expect(link.searchParams.getAll("prompt")).toEqual(["consent"])
+  expect(link.searchParams.get("response_type")).toBe("code")
+  expect(link.searchParams.get("client_id")).toBe("google-client")
+  expect(link.searchParams.get("redirect_uri")).toBe(
     "https://chad.example.com/oauth/callback",
   )
-  expect(v2.searchParams.get("scope")).toBe(
+  expect(link.searchParams.get("scope")).toBe(
     "https://www.googleapis.com/auth/maps",
   )
-  expect(v2.searchParams.get("code_challenge_method")).toBe("S256")
-  expect(v2.searchParams.get("code_challenge")).toBeTruthy()
-  expect(v2.searchParams.get("state")).toBeTruthy()
-  expect(v2.searchParams.get("resource")).toBe(fake.url)
+  expect(link.searchParams.get("code_challenge_method")).toBe("S256")
+  expect(link.searchParams.get("code_challenge")).toBeTruthy()
+  expect(link.searchParams.get("state")).toBeTruthy()
+  expect(link.searchParams.get("resource")).toBe(fake.url)
 
-  // Existing prompt tokens and query params are preserved, and SDK's offline_access prompt is not duplicated.
+  // Compatible prompt tokens merge across repeated params without duplicating SDK's consent.
   fake.authorizeAt(
-    "https://accounts.google.com/o/oauth2/auth?prompt=select_account&hd=example.com",
+    "https://accounts.google.com/o/oauth2/v2/auth?prompt=select_account&hd=example.com",
   )
-  const v1 = new URL(await begin(["openid", "offline_access"]))
-  expect(v1.searchParams.get("access_type")).toBe("offline")
-  expect(v1.searchParams.getAll("prompt")).toEqual(["select_account consent"])
-  expect(v1.searchParams.get("hd")).toBe("example.com")
-  expect(v1.searchParams.get("scope")).toBe("openid offline_access")
-  expect(v1.searchParams.get("state")).toBeTruthy()
+  const merged = new URL(
+    await Effect.runPromise(
+      oauth.begin(
+        targetWith({ access_type: "offline", prompt: "consent" }, [
+          "openid",
+          "offline_access",
+        ]),
+      ),
+    ),
+  )
+  expect(merged.searchParams.get("access_type")).toBe("offline")
+  expect(merged.searchParams.getAll("prompt")).toEqual([
+    "select_account consent",
+  ])
+  expect(merged.searchParams.get("hd")).toBe("example.com")
 
-  // Non-Google, non-HTTPS, lookalike, and wrong-path endpoints are left unchanged.
-  for (const endpoint of [
-    undefined,
-    "http://accounts.google.com/o/oauth2/v2/auth",
-    "https://accounts.google.com.evil.example/o/oauth2/v2/auth",
-    "https://accounts.google.com/o/oauth2/v2/auth/extra",
-    "https://user@accounts.google.com/o/oauth2/v2/auth",
-  ]) {
-    fake.authorizeAt(endpoint)
-    const link = new URL(await begin())
-    expect(link.searchParams.has("access_type")).toBe(false)
-    expect(link.searchParams.has("prompt")).toBe(false)
-  }
+  // A conflicting prompt=none on the endpoint is dropped when requesting interactive consent.
+  fake.authorizeAt("https://accounts.google.com/o/oauth2/v2/auth?prompt=none")
+  const droppedNone = new URL(
+    await Effect.runPromise(
+      oauth.begin(targetWith({ access_type: "offline", prompt: "consent" })),
+    ),
+  )
+  expect(droppedNone.searchParams.getAll("prompt")).toEqual(["consent"])
 })
