@@ -38,6 +38,8 @@ export interface FakeOAuth {
    * grant no longer covers it though its authorization server still refreshes.
    */
   readonly reject: (on: boolean) => void
+  /** Makes a refresh give the access token it was sent with again, and a new refresh token only. */
+  readonly reuse: (on: boolean) => void
   /** Makes the token endpoint refuse its next request with this error, whatever the request holds. */
   readonly refuse: (error: string) => void
   /**
@@ -90,6 +92,7 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
   let refresh: string | undefined
   let count = 0
   let rejecting = false
+  let reusing = false
   let brief = false
   let refusing: string | undefined
   let moving: { readonly location: string; readonly error: string } | undefined
@@ -262,7 +265,12 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
           form["refresh_token"] !== refresh
         )
           return refuse("invalid_grant")
-        access = `access-canary-${++count}`
+        if (
+          !reusing ||
+          form["grant_type"] !== "refresh_token" ||
+          access === undefined
+        )
+          access = `access-canary-${++count}`
         // A form writes the token otherwise than it is.
         refresh = `refresh~canary-${++count}`
         issued.push(access, refresh)
@@ -298,6 +306,9 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
     },
     reject: (on) => {
       rejecting = on
+    },
+    reuse: (on) => {
+      reusing = on
     },
     refuse: (error) => {
       refusing = error

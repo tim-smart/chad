@@ -81,11 +81,8 @@ export interface Target {
      * may save the client, which waits on the volume.
      */
     readonly sending: Map<string, Promise<Answer>>
-    /**
-     * Every access token a layer's later save replaced. A caller that shared a refresh can come to save its tokens
-     * after another installed them and a later refresh replaced them, and its save is then dropped.
-     */
-    readonly retired: Set<string>
+    /** The tokens of each refresh that a caller sharing it has yet to save, by `issuedKey`. */
+    readonly issued: Map<string, Issued>
   }
 }
 
@@ -130,6 +127,43 @@ interface Answer {
   readonly status: number
   readonly headers: Readonly<Record<string, string>>
   readonly body: string
+  /** The tokens a successful refresh gave, by `issuedKey`. */
+  readonly issued?: { readonly key: string; readonly tokens: Issued }
+}
+
+/**
+ * The tokens one refresh gave, which each caller that shared the refresh hands the provider to save. Only the first
+ * save installs them. A later one may come after a later refresh replaced them, as the first caller can wait on the
+ * volume while it saves the client, so it changes nothing. A later refresh starts only from installed tokens, as one
+ * of the same tokens joins this one.
+ */
+interface Issued {
+  installed: boolean
+  /** The callers that have the answer and have not saved its tokens. */
+  holders: number
+}
+
+/** What a refresh's tokens are known by: the access token and the refresh token the SDK saves. */
+const issuedKey = (access: unknown, refresh: unknown) =>
+  JSON.stringify([access, refresh])
+
+/** The tokens a refresh's answer gives, as the SDK saves them: it keeps the spent refresh token when none is new. */
+const issuedBy = (
+  spent: string | null,
+  body: string,
+): Answer["issued"] | undefined => {
+  if (spent === null) return undefined
+  try {
+    const tokens: unknown = JSON.parse(body)
+    if (typeof tokens !== "object" || tokens === null) return undefined
+    const { access_token, refresh_token } = tokens as Record<string, unknown>
+    return {
+      key: issuedKey(access_token, refresh_token ?? spent),
+      tokens: { installed: false, holders: 0 },
+    }
+  } catch {
+    return undefined
+  }
 }
 
 const answer = (status: number, headers: Headers, body: string): Answer => ({
@@ -417,7 +451,17 @@ export const make = Effect.fnUntraced(function* (options: {
     const response = await fetch(url, init)
     if (response.ok) {
       trail.refresh = { status: response.status }
-      return answer(response.status, response.headers, await response.text())
+      const body = await response.text()
+      const issued = issuedBy(
+        init?.body instanceof URLSearchParams
+          ? init.body.get("refresh_token")
+          : null,
+        body,
+      )
+      return {
+        ...answer(response.status, response.headers, body),
+        ...(issued === undefined ? {} : { issued }),
+      }
     }
     const error = await errorCodeOf(response)
     const refused = {
@@ -541,6 +585,7 @@ export const make = Effect.fnUntraced(function* (options: {
       if (sign === undefined) {
         // The SDK gives up on the refreshes on their way, one whose answer it could not use included.
         target.trail.sending.clear()
+        target.trail.issued.clear()
         lose(target, path)
       }
       return needsLogin(name)
@@ -603,19 +648,17 @@ export const make = Effect.fnUntraced(function* (options: {
         passTokens(tokens)
         mine()
         // A layer only refreshes the tokens of a sign-in that is stored. It never makes one.
-        const stored = own(target)?.tokens
-        if (sign === undefined && stored === undefined) {
+        if (sign === undefined && own(target)?.tokens === undefined) {
           throw lost("nothing-stored")
         }
         const { trail } = target
-        if (sign === undefined) {
-          // Tokens already installed, or replaced since, by a caller that shared this refresh or by a later one.
-          if (
-            tokens.access_token === stored?.access_token ||
-            trail.retired.has(tokens.access_token)
-          )
-            return
-          if (stored !== undefined) trail.retired.add(stored.access_token)
+        const key = issuedKey(tokens.access_token, tokens.refresh_token)
+        const issued = sign === undefined ? trail.issued.get(key) : undefined
+        if (issued !== undefined) {
+          if (--issued.holders <= 0) trail.issued.delete(key)
+          // Another caller of the refresh installed them.
+          if (issued.installed) return
+          issued.installed = true
         }
         update(target, (entry) => {
           entry.tokens = tokens
@@ -802,7 +845,7 @@ export const make = Effect.fnUntraced(function* (options: {
         ),
         oauth,
         passed,
-        trail: { sending: new Map(), retired: new Set() },
+        trail: { sending: new Map(), issued: new Map() },
         scrub: McpFile.scrubber([resolved], () => [
           ...hidden(),
           ...passed,
@@ -870,7 +913,12 @@ export const make = Effect.fnUntraced(function* (options: {
             { server: target.name },
           ),
         )
-      return responseOf(await sent)
+      const answered = await sent
+      if (answered.issued !== undefined) {
+        answered.issued.tokens.holders++
+        trail.issued.set(answered.issued.key, answered.issued.tokens)
+      }
+      return responseOf(answered)
     },
     refusing: (name) => {
       const unauthorized = () => {

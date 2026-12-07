@@ -12,7 +12,8 @@ const until = async (done: () => boolean) => {
   while (!done()) await new Promise((resolve) => setTimeout(resolve, 5))
 }
 
-it("a refresh sent while another of the same token saves its client joins it, a later refresh's tokens are not replaced by the first's late save, and the newest tokens are on the volume", async () => {
+/** A store of its own on a fresh volume, and chad signed in to the fake as a client it registered itself. */
+const signedIn = async () => {
   const fake = await OAuth.make()
   onTestFinished(fake.close)
   const data = mkdtempSync(join(tmpdir(), "chad-unit-"))
@@ -57,9 +58,15 @@ it("a refresh sent while another of the same token saves its client joins it, a 
   const link = await Effect.runPromise(first.begin(signing))
   await Effect.runPromise(first.finish(signing, await fake.approve(link)))
 
+  const path = McpOAuth.file(data)
+  return { fake, store, make, resolved, path }
+}
+
+it("a refresh sent while another of the same token saves its client joins it, a later refresh's tokens are not replaced by the first's late save, and the newest tokens are on the volume", async () => {
+  const { fake, store, make, resolved, path } = await signedIn()
+
   // A client stored before the SDK stamped its issuer, which the SDK saves with the stamp after its next refresh and
   // before it saves the tokens that refresh gave.
-  const path = McpOAuth.file(data)
   const saved = JSON.parse(readFileSync(path, "utf8"))
   expect(saved.linear.client).toHaveProperty("issuer")
   delete saved.linear.client.issuer
@@ -100,4 +107,26 @@ it("a refresh sent while another of the same token saves its client joins it, a 
   expect(fake.exchanges().length - sent).toBe(2)
   const installed = JSON.parse(readFileSync(path, "utf8")).linear.tokens
   expect(installed.access_token).toBe(fake.access())
+})
+
+it("a refresh that gives the same access token with a new refresh token installs both, and the next start refreshes with them", async () => {
+  const { fake, make, resolved, path } = await signedIn()
+  fake.reuse(true)
+  // Each start reads the store anew, so the second refresh sends what the first saved.
+  for (const _ of [1, 2]) {
+    const oauth = await make()
+    const target = oauth.target("linear", resolved)!
+    expect(
+      await auth(oauth.provider(target), {
+        serverUrl: fake.url,
+        fetchFn: oauth.fetch(target),
+      }),
+    ).toBe("AUTHORIZED")
+  }
+  const installed = JSON.parse(readFileSync(path, "utf8")).linear.tokens
+  expect(installed.refresh_token).toBe(fake.issued().at(-1))
+  // Every refresh gave the access token of the sign-in again.
+  expect(
+    new Set(fake.issued().filter((token) => token.startsWith("access"))).size,
+  ).toBe(1)
 })
