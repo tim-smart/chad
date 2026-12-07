@@ -677,12 +677,19 @@ export const make = Effect.fnUntraced(function* (options: {
         // A sign-in sent no stored token, so a code the server refused says nothing of the tokens in use.
         if (sign !== undefined && scope === "tokens") return
         if (sign === undefined) target.trail.dropped = scope
-        return change((entry) => {
+        const signedIn = own(target)?.tokens !== undefined
+        const done = change((entry) => {
           if (scope === "all" || scope === "client") delete entry.client
           if (scope === "all" || scope === "tokens") delete entry.tokens
           if (scope === "all" || scope === "discovery") delete entry.discovery
           if (scope === "verifier") delete entry.pending
         })
+        // A layer's sign-in is gone with its tokens. The SDK only drops them for a refusal of the refresh, and its retry
+        // may fail before it asks the provider anything more, such as when the authorization server's metadata it
+        // finds again is not there. So the loss is noted now, and the retry's own loss is the same one.
+        if (sign === undefined && signedIn && own(target)?.tokens === undefined)
+          lose(target, "refresh-refused")
+        return done
       },
       saveDiscoveryState: (discovery) =>
         change((entry) => {

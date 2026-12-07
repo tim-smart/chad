@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js"
-import { Duration, Effect, FileSystem, Layer } from "effect"
+import { Duration, Effect, FileSystem, Layer, Logger, References } from "effect"
 import { expect, it, onTestFinished } from "vitest"
 import * as McpOAuth from "../../src/daemon/McpOAuth.ts"
 import * as OAuth from "../support/oauth.ts"
@@ -123,4 +123,55 @@ it("a refresh sent while another of the same token saves its client joins it, la
       fetchFn: next.fetch(restarted),
     }),
   ).toBe("AUTHORIZED")
+})
+
+it("a refusal that drops the sign-in is logged once and kept for the status, whether the SDK's retry gets as far as asking for a sign-in or fails to rediscover the authorization server", async () => {
+  const fake = await OAuth.make()
+  onTestFinished(fake.close)
+  const data = mkdtempSync(join(tmpdir(), "chad-unit-"))
+  onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+  const lost: Array<Record<string, unknown>> = []
+  const logger = Logger.make(({ fiber }) => {
+    const annotations = fiber.getRef(References.CurrentLogAnnotations)
+    if (annotations["event"] === "mcp.oauth-lost") lost.push(annotations)
+  })
+  const oauth = await Effect.runPromise(
+    McpOAuth.make({ data, timeout: Duration.seconds(30) }).pipe(
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, Logger.layer([logger])),
+      ),
+    ),
+  )
+  const target = oauth.target("linear", {
+    config: { type: "http", url: fake.url },
+    oauth: { redirectUrl: "https://chad.example.com/oauth/callback" },
+    values: new Map(),
+  })!
+  // The authorization server's metadata is answered 503 while `down` is set.
+  let down = false
+  const fetchFn = (url: string | URL, init?: RequestInit) =>
+    down && String(url).includes("/.well-known/")
+      ? Promise.resolve(new Response(null, { status: 503 }))
+      : oauth.fetch(target)(url, init)
+
+  for (const [error, dropped, rediscovering] of [
+    ["invalid_grant", "tokens", false],
+    ["invalid_client", "all", true],
+  ] as const) {
+    const link = await Effect.runPromise(oauth.begin(target))
+    await Effect.runPromise(oauth.finish(target, await fake.approve(link)))
+    lost.length = 0
+    fake.refuse(error)
+    down = rediscovering
+    await expect(
+      auth(oauth.provider(target), { serverUrl: fake.url, fetchFn }),
+    ).rejects.toThrow()
+    down = false
+    const loss = { path: "refresh-refused", status: 400, error, dropped }
+    expect(oauth.needsLogin(target)).toBe(true)
+    expect(oauth.loss(target)).toEqual(loss)
+    expect(lost).toEqual([
+      expect.objectContaining({ server: "linear", ...loss }),
+    ])
+  }
 })
