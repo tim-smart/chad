@@ -76,8 +76,9 @@ export interface Target {
      */
     renewed?: { readonly token: string; refused: boolean }
     /**
-     * Each refresh on its way, by its URL and the form it sends, which a second refresh of the same token joins. It is
-     * on its way until its answer is read whole, after which the SDK saves its tokens before anything else runs.
+     * Each refresh on its way, by its URL and the form it sends, which a second refresh of the same token joins. One
+     * that succeeded is on its way until its tokens are saved or the SDK gives up on it: before it saves them the SDK
+     * may save the client, which waits on the volume.
      */
     readonly sending: Map<string, Promise<Answer>>
   }
@@ -136,6 +137,10 @@ const answer = (status: number, headers: Headers, body: string): Answer => ({
   ),
   body,
 })
+
+/** Whether a refusal's code is one the SDK acts on, as it reads every other as a server error. */
+const knownCode = (error: string | undefined) =>
+  error !== undefined && error !== "unrecognized"
 
 const responseOf = ({ status, headers, body }: Answer) =>
   new Response(body === "" ? null : body, { status, headers })
@@ -415,7 +420,7 @@ export const make = Effect.fnUntraced(function* (options: {
       ...(error === undefined ? {} : { error }),
     }
     trail.refresh = refused
-    const known = error !== undefined && error !== "unrecognized"
+    const known = knownCode(error)
     // A redirect with no code the SDK knows is one it words itself. A refusal's code the SDK does not know it reads as
     // a server error, which one with no code is told as.
     return answer(
@@ -448,7 +453,7 @@ export const make = Effect.fnUntraced(function* (options: {
       path:
         refresh === undefined
           ? path
-          : (refresh.status ?? 0) >= 400
+          : (refresh.status ?? 0) >= 400 || knownCode(refresh.error)
             ? "refresh-refused"
             : "refresh-failed",
       ...(refresh?.status === undefined ? {} : { status: refresh.status }),
@@ -528,7 +533,11 @@ export const make = Effect.fnUntraced(function* (options: {
       pass(tokens?.access_token, tokens?.refresh_token, tokens?.id_token)
     /** What a layer fails the SDK with when it cannot go on, once it has noted why. */
     const lost = (path: Loss["path"]) => {
-      if (sign === undefined) lose(target, path)
+      if (sign === undefined) {
+        // The SDK gives up on the refreshes on their way, one whose answer it could not use included.
+        target.trail.sending.clear()
+        lose(target, path)
+      }
       return needsLogin(name)
     }
     const configured: OAuthClientInformationMixed | undefined =
@@ -599,6 +608,8 @@ export const make = Effect.fnUntraced(function* (options: {
         const { trail } = target
         delete trail.refresh
         delete trail.dropped
+        // A refresh that joined the one that gave these has its answer already, and the next is sent anew.
+        trail.sending.clear()
         if (sign === undefined)
           trail.renewed = { token: tokens.access_token, refused: false }
         regained(name)
@@ -822,8 +833,18 @@ export const make = Effect.fnUntraced(function* (options: {
       const key = `${String(url)} ${String(init?.body)}`
       let sent = trail.sending.get(key)
       if (sent === undefined) {
-        sent = refresh(trail, url, init).finally(() =>
-          trail.sending.delete(key),
+        const forget = () => {
+          if (trail.sending.get(key) === sent) trail.sending.delete(key)
+        }
+        sent = refresh(trail, url, init).then(
+          (answered) => {
+            if (answered.status < 200 || answered.status > 299) forget()
+            return answered
+          },
+          (error: unknown) => {
+            forget()
+            throw error
+          },
         )
         trail.sending.set(key, sent)
       } else

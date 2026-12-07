@@ -566,7 +566,7 @@ test("an http server with an oauth key comes up needing a login and nothing unat
 
   // A refresh the token endpoint moves within its origin is followed and goes through.
   fake.expire()
-  fake.move(fake.url.replace(/\/mcp$/, "/token"))
+  fake.move(fake.url.replace(/\/mcp$/, "/token"), "invalid_scope")
   const moved = await turn(running, tries("mcp.slack.echo({ x: 14 })"))
   expect(results(moved[1]).join("\n")).toContain('{"x":14}')
 
@@ -601,6 +601,7 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   fake.expire()
   fake.move(
     fake.url.replace("127.0.0.1", "localhost").replace(/\/mcp$/, "/token"),
+    "invalid_scope",
   )
   const away = await turn(running, tries("mcp.slack.echo({ x: 15 })"))
   expect(results(away[1]).join("\n")).toContain("HTTP 307 invalid_scope")
@@ -743,6 +744,32 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   expect(logged).not.toContain(secret)
   expect(signIns(again.data)["slack"]).not.toHaveProperty("pending")
   expect(fake.authorizations()).toHaveLength(asked)
+
+  // A refusal that comes as a redirect to another origin, which the SDK does not follow, is a refusal all the same:
+  // the log and the status give its status and code.
+  expect((await signIn((address) => address)).code).toBe(0)
+  fake.expire()
+  fake.move(
+    fake.url.replace("127.0.0.1", "localhost").replace(/\/mcp$/, "/token"),
+    "invalid_grant",
+  )
+  const redirected = await turn(again, tries("mcp.slack.echo({ x: 16 })"))
+  expect(results(redirected[1]).join("\n")).toContain(
+    Messages.mcpNeedsLogin("slack"),
+  )
+  expect((await again.chad(["status"])).stdout).toContain(
+    "HTTP 307 invalid_grant",
+  )
+  const moved307 = await again.logged(
+    "mcp.oauth-lost",
+    (line) => line.annotations["status"] === 307,
+  )
+  expect(moved307.annotations).toMatchObject({
+    path: "refresh-refused",
+    error: "invalid_grant",
+    dropped: "tokens",
+  })
+  expect(JSON.stringify(again.log())).not.toContain("canary")
 
   const out = await again.chad(["mcp", "logout", "slack"])
   expect(out.stdout).toContain(needsLogin("slack"))

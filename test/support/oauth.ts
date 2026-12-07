@@ -41,10 +41,10 @@ export interface FakeOAuth {
   /** Makes the token endpoint refuse its next request with this error, whatever the request holds. */
   readonly refuse: (error: string) => void
   /**
-   * Makes the token endpoint answer its next request with a 307 to `location`, whose body is a refusal that quotes the
-   * request as a refusal does.
+   * Makes the token endpoint answer its next request with a 307 to `location`, whose body is a refusal with this error
+   * that quotes the request as a refusal does.
    */
-  readonly move: (location: string) => void
+  readonly move: (location: string, error: string) => void
   /**
    * Keeps the answer to the next request of a path back until the release it gives is called: the next whose body
    * holds `holding`, when it is given. With `headers` the status and headers go at once and only the body waits. The
@@ -92,7 +92,7 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
   let rejecting = false
   let brief = false
   let refusing: string | undefined
-  let moving: string | undefined
+  let moving: { readonly location: string; readonly error: string } | undefined
   const holds: Array<Hold> = []
 
   const server = createServer((request, response) => {
@@ -224,11 +224,11 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
         const refuse = (error: string) =>
           json(400, { error, error_description: `refused ${sent}` })
         if (moving !== undefined) {
-          const location = moving
+          const { location, error } = moving
           moving = undefined
           return json(
             307,
-            { error: "invalid_scope", error_description: `refused ${sent}` },
+            { error, error_description: `refused ${sent}` },
             { location },
           )
         }
@@ -302,8 +302,8 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
     refuse: (error) => {
       refusing = error
     },
-    move: (location) => {
-      moving = location
+    move: (location, error) => {
+      moving = { location, error }
     },
     hold: (path, options = {}) => {
       let release = () => {}
