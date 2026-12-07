@@ -38,8 +38,11 @@ export interface FakeOAuth {
    * grant no longer covers it though its authorization server still refreshes.
    */
   readonly reject: (on: boolean) => void
-  /** Makes a refresh give the access token it was sent with again, and a new refresh token only. */
-  readonly reuse: (on: boolean) => void
+  /**
+   * Makes a refresh give the access token it was sent with again: with a new refresh token for `access`, and the one it
+   * was sent with for `both`. With none each refresh gives new tokens.
+   */
+  readonly reuse: (keep: "access" | "both" | undefined) => void
   /** Makes the token endpoint refuse its next request with this error, whatever the request holds. */
   readonly refuse: (error: string) => void
   /**
@@ -92,7 +95,7 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
   let refresh: string | undefined
   let count = 0
   let rejecting = false
-  let reusing = false
+  let reusing: "access" | "both" | undefined
   let brief = false
   let refusing: string | undefined
   let moving: { readonly location: string; readonly error: string } | undefined
@@ -265,14 +268,17 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
           form["refresh_token"] !== refresh
         )
           return refuse("invalid_grant")
-        if (
-          !reusing ||
-          form["grant_type"] !== "refresh_token" ||
-          access === undefined
-        )
-          access = `access-canary-${++count}`
+        const keep =
+          form["grant_type"] === "refresh_token" ? reusing : undefined
+        access =
+          keep !== undefined && access !== undefined
+            ? access
+            : `access-canary-${++count}`
         // A form writes the token otherwise than it is.
-        refresh = `refresh~canary-${++count}`
+        refresh =
+          keep === "both" && refresh !== undefined
+            ? refresh
+            : `refresh~canary-${++count}`
         issued.push(access, refresh)
         return json(200, {
           access_token: access,
@@ -307,8 +313,8 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
     reject: (on) => {
       rejecting = on
     },
-    reuse: (on) => {
-      reusing = on
+    reuse: (keep) => {
+      reusing = keep
     },
     refuse: (error) => {
       refusing = error

@@ -81,7 +81,7 @@ export interface Target {
      * may save the client, which waits on the volume.
      */
     readonly sending: Map<string, Promise<Answer>>
-    /** The tokens of each refresh that a caller sharing it has yet to save, by `issuedKey`. */
+    /** The tokens refreshes gave that a caller has yet to save, by `issuedKey`. */
     readonly issued: Map<string, Issued>
   }
 }
@@ -127,20 +127,22 @@ interface Answer {
   readonly status: number
   readonly headers: Readonly<Record<string, string>>
   readonly body: string
-  /** The tokens a successful refresh gave, by `issuedKey`. */
-  readonly issued?: { readonly key: string; readonly tokens: Issued }
+  /** What the tokens a successful refresh gave are known by, `issuedKey`. */
+  readonly issued?: string
 }
 
 /**
- * The tokens one refresh gave, which each caller that shared the refresh hands the provider to save. Only the first
- * save installs them. A later one may come after a later refresh replaced them, as the first caller can wait on the
- * volume while it saves the client, so it changes nothing. A later refresh starts only from installed tokens, as one
- * of the same tokens joins this one.
+ * Tokens a refresh gave, which each caller that shared the refresh hands the provider to save, as does each caller of
+ * a later refresh that gave the same tokens again. Only the first save installs them. A later one may come after a
+ * later refresh replaced them, as the first caller can wait on the volume while it saves the client, so it changes
+ * nothing. A later refresh starts only from installed tokens, as one of the same tokens joins this one.
  */
 interface Issued {
   installed: boolean
-  /** The callers that have the answer and have not saved its tokens. */
+  /** The callers that have the tokens and have not saved them. */
   holders: number
+  /** The refreshes that gave them, by their key in `sending`, which are done once the tokens are saved. */
+  readonly sent: Set<string>
 }
 
 /** What a refresh's tokens are known by: the access token and the refresh token the SDK saves. */
@@ -148,19 +150,13 @@ const issuedKey = (access: unknown, refresh: unknown) =>
   JSON.stringify([access, refresh])
 
 /** The tokens a refresh's answer gives, as the SDK saves them: it keeps the spent refresh token when none is new. */
-const issuedBy = (
-  spent: string | null,
-  body: string,
-): Answer["issued"] | undefined => {
+const issuedBy = (spent: string | null, body: string): string | undefined => {
   if (spent === null) return undefined
   try {
     const tokens: unknown = JSON.parse(body)
     if (typeof tokens !== "object" || tokens === null) return undefined
     const { access_token, refresh_token } = tokens as Record<string, unknown>
-    return {
-      key: issuedKey(access_token, refresh_token ?? spent),
-      tokens: { installed: false, holders: 0 },
-    }
+    return issuedKey(access_token, refresh_token ?? spent)
   } catch {
     return undefined
   }
@@ -583,9 +579,12 @@ export const make = Effect.fnUntraced(function* (options: {
     /** What a layer fails the SDK with when it cannot go on, once it has noted why. */
     const lost = (path: Loss["path"]) => {
       if (sign === undefined) {
-        // The SDK gives up on the refreshes on their way, one whose answer it could not use included.
-        target.trail.sending.clear()
-        target.trail.issued.clear()
+        // The SDK gives up on the refreshes on their way, one whose answer it could not use included. Tokens a caller
+        // installed stay known, as another that has them may still come to save them late.
+        const { sending, issued } = target.trail
+        sending.clear()
+        for (const [key, tokens] of issued)
+          if (!tokens.installed) issued.delete(key)
         lose(target, path)
       }
       return needsLogin(name)
@@ -655,8 +654,9 @@ export const make = Effect.fnUntraced(function* (options: {
         const key = issuedKey(tokens.access_token, tokens.refresh_token)
         const issued = sign === undefined ? trail.issued.get(key) : undefined
         if (issued !== undefined) {
+          for (const sent of issued.sent) trail.sending.delete(sent)
           if (--issued.holders <= 0) trail.issued.delete(key)
-          // Another caller of the refresh installed them.
+          // Another caller installed them.
           if (issued.installed) return
           issued.installed = true
         }
@@ -666,8 +666,6 @@ export const make = Effect.fnUntraced(function* (options: {
         refused.delete(name)
         delete trail.refresh
         delete trail.dropped
-        // A refresh that joined the one that gave these has its answer already, and the next is sent anew.
-        trail.sending.clear()
         if (sign === undefined)
           trail.renewed = { token: tokens.access_token, refused: false }
         regained(name)
@@ -915,8 +913,14 @@ export const make = Effect.fnUntraced(function* (options: {
         )
       const answered = await sent
       if (answered.issued !== undefined) {
-        answered.issued.tokens.holders++
-        trail.issued.set(answered.issued.key, answered.issued.tokens)
+        const tokens = trail.issued.get(answered.issued) ?? {
+          installed: false,
+          holders: 0,
+          sent: new Set(),
+        }
+        tokens.holders++
+        tokens.sent.add(key)
+        trail.issued.set(answered.issued, tokens)
       }
       return responseOf(answered)
     },

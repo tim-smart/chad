@@ -62,7 +62,7 @@ const signedIn = async () => {
   return { fake, store, make, resolved, path }
 }
 
-it("a refresh sent while another of the same token saves its client joins it, a later refresh's tokens are not replaced by the first's late save, and the newest tokens are on the volume", async () => {
+it("a refresh sent while another of the same token saves its client joins it, later refreshes' tokens are not replaced by the first's late save, the newest tokens are on the volume and refresh after a start, and nothing of the refreshes is kept", async () => {
   const { fake, store, make, resolved, path } = await signedIn()
 
   // A client stored before the SDK stamped its issuer, which the SDK saves with the stamp after its next refresh and
@@ -90,28 +90,48 @@ it("a refresh sent while another of the same token saves its client joins it, a 
   await until(
     () => !oauth.signedIn(target) || oauth.hidden().includes(fake.access()!),
   )
-  // A third refreshes the tokens the second installed, and installs the next, while the first still waits.
-  const rotated = fake.access()
-  const c = auth(provider, { serverUrl: fake.url, fetchFn })
+  // A third refreshes the tokens the second installed, and the endpoint gives the same tokens again. It saves them,
+  // which changes nothing, or drops what was known of them.
+  fake.reuse("both")
+  let third = false
+  const c = auth(provider, { serverUrl: fake.url, fetchFn }).finally(() => {
+    third = true
+  })
+  await until(() => third || target.trail.issued.size === 0)
+  // A fourth refreshes them and installs the next, while the first still waits.
+  fake.reuse(undefined)
+  const shared = fake.access()
+  const d = auth(provider, { serverUrl: fake.url, fetchFn })
   await until(
-    () => fake.access() !== rotated && oauth.hidden().includes(fake.access()!),
+    () => fake.access() !== shared && oauth.hidden().includes(fake.access()!),
   )
   delete store.paused
   release()
 
-  expect(await Promise.allSettled([a, b, c])).toEqual([
-    { status: "fulfilled", value: "AUTHORIZED" },
-    { status: "fulfilled", value: "AUTHORIZED" },
-    { status: "fulfilled", value: "AUTHORIZED" },
-  ])
-  expect(fake.exchanges().length - sent).toBe(2)
+  expect(await Promise.allSettled([a, b, c, d])).toEqual(
+    Array.from({ length: 4 }, () => ({
+      status: "fulfilled",
+      value: "AUTHORIZED",
+    })),
+  )
+  expect(fake.exchanges().length - sent).toBe(3)
   const installed = JSON.parse(readFileSync(path, "utf8")).linear.tokens
   expect(installed.access_token).toBe(fake.access())
+  expect(target.trail.issued.size + target.trail.sending.size).toBe(0)
+  // The next start refreshes with the tokens on the volume.
+  const next = await make()
+  const restarted = next.target("linear", resolved)!
+  expect(
+    await auth(next.provider(restarted), {
+      serverUrl: fake.url,
+      fetchFn: next.fetch(restarted),
+    }),
+  ).toBe("AUTHORIZED")
 })
 
 it("a refresh that gives the same access token with a new refresh token installs both, and the next start refreshes with them", async () => {
   const { fake, make, resolved, path } = await signedIn()
-  fake.reuse(true)
+  fake.reuse("access")
   // Each start reads the store anew, so the second refresh sends what the first saved.
   for (const _ of [1, 2]) {
     const oauth = await make()
