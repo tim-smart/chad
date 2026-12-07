@@ -163,6 +163,11 @@ HTTP servers that use OAuth require an `oauth` block. Without it, chad won't ini
 - `clientId` specifies a pre-registered client, in which case chad uses it and skips registration. Adding `clientSecret` makes it a confidential client (requires `clientId`). Store the secret in the secret store and reference it as `${NAME}`.
 - `redirectUrl` is sent verbatim as the redirect URI, so it must match the registered client's redirect URI. It defaults to `http://localhost/oauth/callback`. Nothing listens at either URL; the owner copies the final URL from their browser's address bar.
 - `scopes` sets the requested OAuth scopes. If omitted, chad requests whatever the server advertises.
+- `authorizationParams` adds extra query parameters to the authorization URL (supports `access_type` and `prompt`; other keys are rejected so SDK-managed parameters stay under SDK control). Google OAuth needs both to issue a refresh token on sign-in and re-authorization:
+  ```json
+  "authorizationParams": { "access_type": "offline", "prompt": "consent" }
+  ```
+  Existing Google servers won't request a refresh token until you add `authorizationParams`, apply `mcp.json` (which invalidates the previous login), and have the owner sign in again.
 - Only HTTP servers support `oauth`. Every string inside `oauth` supports `${NAME}` secret expansion.
 - A server without a valid login shows as `needs login` in apply output, `chad mcp restart`, `chad status`, and your prompt. chad never starts a login automatically on boot, apply, restart, or secret change, and other servers continue connecting normally.
 - Only the owner can sign in. Call `await requestMcpLogin({ server: "linear" })` to post a sign-in button in the thread, then end your turn. The owner clicks it, opens the link, approves access, and pastes the final browser URL into a form. If `requestMcpLogin` isn't available, ask the owner to run `chad mcp login linear` on the server. `chad mcp logout linear` clears stored tokens and any registered client, and cancels an in-progress sign-in (if writing to the volume fails, it says so and keeps the login).

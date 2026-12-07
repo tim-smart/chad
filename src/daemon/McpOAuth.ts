@@ -46,6 +46,8 @@ export const file = (data: string) => join(data, "secrets", "mcp-oauth.json")
 export interface Target {
   readonly name: string
   readonly url: string
+  /** The SHA-256 hash of `url` and `oauth` that stored sign-ins are bound to. */
+  readonly binding: string
   /** The entry's own headers, which the first request of a sign-in carries as every request to the server does. */
   readonly headers: Readonly<Record<string, string>>
   readonly oauth: McpFile.OAuth
@@ -202,8 +204,12 @@ const errorCodeOf = (response: Response): Promise<string | undefined> =>
  * What a server's stored sign-in is bound to: its URL and every value of its `oauth` block. A server whose URL or
  * block changed has another binding, and what was stored under the old one is never sent for it.
  */
-const bindingOf = ({ url, oauth }: Target) =>
-  createHash("sha256")
+const bindingOf = (url: string, oauth: McpFile.OAuth) => {
+  const params = McpFile.authorizationParamKeys.flatMap((key) => {
+    const value = oauth.authorizationParams?.[key]
+    return value === undefined ? [] : [[key, value] as const]
+  })
+  return createHash("sha256")
     .update(
       JSON.stringify([
         url,
@@ -211,9 +217,12 @@ const bindingOf = ({ url, oauth }: Target) =>
         oauth.clientSecret ?? null,
         oauth.redirectUrl,
         oauth.scopes ?? null,
+        // Omitted when empty so servers without authorizationParams keep their stored binding on upgrade.
+        ...(params.length === 0 ? [] : [params]),
       ]),
     )
     .digest("hex")
+}
 
 const Json = Schema.Record(Schema.String, Schema.Unknown)
 
@@ -252,6 +261,37 @@ const noRegistration = "does not support dynamic client registration"
 
 /** The SDK's words for a server that answers 401 to the token a refresh has just given. */
 const stillUnauthorized = "Server returned 401 after successful authentication"
+
+const promptTokens = (value: string) =>
+  value.split(/\s+/).filter((token) => token !== "")
+
+/**
+ * Applies configured `oauth.authorizationParams` to the SDK-built authorization URL. Only `access_type` and `prompt`
+ * are applied, keeping SDK-managed parameters under SDK control. Compatible `prompt` tokens are merged across repeated
+ * parameters, and `none` is dropped when combined with interactive tokens per OpenID Connect Core §3.1.2.1.
+ */
+const authorizationUrlFor = (
+  url: URL,
+  params: McpFile.AuthorizationParams | undefined,
+): URL => {
+  if (params === undefined) return url
+  const next = new URL(url)
+  const accessType = params.access_type?.trim()
+  if (accessType) next.searchParams.set("access_type", accessType)
+  const requested = promptTokens(params.prompt ?? "")
+  if (requested.length > 0) {
+    const prompts = requested.every((token) => token === "none")
+      ? ["none"]
+      : [
+          ...new Set([
+            ...next.searchParams.getAll("prompt").flatMap(promptTokens),
+            ...requested,
+          ]),
+        ].filter((token) => token !== "none")
+    next.searchParams.set("prompt", prompts.join(" "))
+  }
+  return next
+}
 
 /** What a provider answers the SDK with once a newer sign-in or a sign-out has taken the place of its own. */
 class Replaced extends Error {}
@@ -418,10 +458,10 @@ export const make = Effect.fnUntraced(function* (options: {
   /** The entry stored for the server as it is configured now. */
   const own = (target: Target): Entry | undefined => {
     const entry = entries.get(target.name)
-    return entry?.binding === bindingOf(target) ? entry : undefined
+    return entry?.binding === target.binding ? entry : undefined
   }
   const update = (target: Target, change: (entry: Entry) => void) => {
-    const entry: Entry = { ...(own(target) ?? { binding: bindingOf(target) }) }
+    const entry: Entry = { ...(own(target) ?? { binding: target.binding }) }
     change(entry)
     entries.set(target.name, entry)
   }
@@ -485,7 +525,7 @@ export const make = Effect.fnUntraced(function* (options: {
       ...(refresh ?? { path }),
       ...(dropped === undefined ? {} : { dropped }),
     }
-    losses.set(name, { binding: bindingOf(target), loss })
+    losses.set(name, { binding: target.binding, loss })
     runFork(
       Logger.event(
         "mcp.oauth-lost",
@@ -653,7 +693,7 @@ export const make = Effect.fnUntraced(function* (options: {
           refused.add(name)
           throw lost("no-refresh-token")
         }
-        sign.url = url
+        sign.url = authorizationUrlFor(url, oauth.authorizationParams)
       },
       saveCodeVerifier: (verifier) => {
         pass(verifier)
@@ -815,6 +855,7 @@ export const make = Effect.fnUntraced(function* (options: {
       return {
         name,
         url: resolved.config.url,
+        binding: bindingOf(resolved.config.url, oauth),
         headers: Object.fromEntries(
           Object.entries(resolved.config.headers ?? {}).map(([key, value]) => [
             key,
@@ -850,7 +891,7 @@ export const make = Effect.fnUntraced(function* (options: {
     },
     loss: (target) => {
       const lost = losses.get(target.name)
-      return lost?.binding === bindingOf(target) ? lost.loss : undefined
+      return lost?.binding === target.binding ? lost.loss : undefined
     },
     provider: (target) => providerOf(target),
     fetch: (target) => async (url, init) => {

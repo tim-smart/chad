@@ -15,6 +15,13 @@ export const fileName = "mcp.json"
 /** The redirect URL chad sends when an `oauth` block names none. Nothing listens there: the owner copies it back. */
 export const defaultRedirectUrl = "http://localhost/oauth/callback"
 
+/** Extra OAuth authorization query parameters `oauth.authorizationParams` allows. */
+export const authorizationParamKeys = ["access_type", "prompt"] as const
+
+const allowedAuthorizationParams: ReadonlySet<string> = new Set(
+  authorizationParamKeys,
+)
+
 /**
  * The `oauth` key of an HTTP server, before expansion. An empty object is a client chad registers itself, and a
  * `clientId` is a client the owner registered, which chad uses as it is.
@@ -24,6 +31,9 @@ const OAuthEntry = Schema.Struct({
   clientSecret: Schema.optionalKey(Schema.String),
   redirectUrl: Schema.optionalKey(Schema.String),
   scopes: Schema.optionalKey(Schema.Array(Schema.String)),
+  authorizationParams: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.String),
+  ),
 })
 
 /**
@@ -111,6 +121,26 @@ export const parse = (text: string): Read => {
       return malformed(
         Messages.mcpEntry(name, "oauth.clientSecret needs oauth.clientId"),
       )
+    if (entry.oauth?.authorizationParams !== undefined) {
+      for (const [key, value] of Object.entries(
+        entry.oauth.authorizationParams,
+      )) {
+        if (!allowedAuthorizationParams.has(key))
+          return malformed(
+            Messages.mcpEntry(
+              name,
+              `unsupported oauth.authorizationParams key "${key}"`,
+            ),
+          )
+        if (value.trim() === "")
+          return malformed(
+            Messages.mcpEntry(
+              name,
+              `oauth.authorizationParams.${key} must not be empty`,
+            ),
+          )
+      }
+    }
     file.set(name, { kind, entry, raw })
   }
   return { _tag: "File", file }
@@ -155,12 +185,18 @@ export const names = (file: File | undefined): ReadonlySet<string> => {
   return found
 }
 
+/** Extra query parameters added to the OAuth authorization URL. */
+export type AuthorizationParams = {
+  readonly [K in (typeof authorizationParamKeys)[number]]?: string
+}
+
 /** A server's `oauth` block after expansion, with the redirect URL it sends. */
 export interface OAuth {
   readonly clientId?: string
   readonly clientSecret?: string
   readonly redirectUrl: string
   readonly scopes?: ReadonlyArray<string>
+  readonly authorizationParams?: AuthorizationParams
 }
 
 /**
@@ -291,6 +327,17 @@ const resolveWith = <E, R>(
     if (server.kind === "http") {
       const headers = yield* record(entry.headers)
       const block = entry.oauth
+      const rawParams = Object.entries(block?.authorizationParams ?? {}).filter(
+        ([key]) => allowedAuthorizationParams.has(key),
+      )
+      const authorizationParams: AuthorizationParams | undefined =
+        rawParams.length === 0
+          ? undefined
+          : Object.fromEntries(
+              yield* Effect.forEach(rawParams, ([key, item]) =>
+                Effect.map(text(item), (out) => [key, out] as const),
+              ),
+            )
       const oauth: OAuth | undefined =
         block === undefined
           ? undefined
@@ -308,6 +355,9 @@ const resolveWith = <E, R>(
               ...(block.scopes === undefined
                 ? {}
                 : { scopes: yield* Effect.forEach(block.scopes, text) }),
+              ...(authorizationParams === undefined
+                ? {}
+                : { authorizationParams }),
             }
       return {
         config: {
