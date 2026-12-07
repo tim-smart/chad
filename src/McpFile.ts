@@ -16,7 +16,11 @@ export const fileName = "mcp.json"
 export const defaultRedirectUrl = "http://localhost/oauth/callback"
 
 /** Extra OAuth authorization query parameters `oauth.authorizationParams` allows. */
-const allowedAuthorizationParams = new Set(["access_type", "prompt"])
+export const authorizationParamKeys = ["access_type", "prompt"] as const
+
+const allowedAuthorizationParams: ReadonlySet<string> = new Set(
+  authorizationParamKeys,
+)
 
 /**
  * The `oauth` key of an HTTP server, before expansion. An empty object is a client chad registers itself, and a
@@ -182,9 +186,8 @@ export const names = (file: File | undefined): ReadonlySet<string> => {
 }
 
 /** Extra query parameters added to the OAuth authorization URL. */
-export interface AuthorizationParams {
-  readonly access_type?: string
-  readonly prompt?: string
+export type AuthorizationParams = {
+  readonly [K in (typeof authorizationParamKeys)[number]]?: string
 }
 
 /** A server's `oauth` block after expansion, with the redirect URL it sends. */
@@ -324,18 +327,17 @@ const resolveWith = <E, R>(
     if (server.kind === "http") {
       const headers = yield* record(entry.headers)
       const block = entry.oauth
-      const rawParams = block?.authorizationParams
+      const rawParams = Object.entries(block?.authorizationParams ?? {}).filter(
+        ([key]) => allowedAuthorizationParams.has(key),
+      )
       const authorizationParams: AuthorizationParams | undefined =
-        rawParams === undefined
+        rawParams.length === 0
           ? undefined
-          : {
-              ...(rawParams["access_type"] === undefined
-                ? {}
-                : { access_type: yield* text(rawParams["access_type"]) }),
-              ...(rawParams["prompt"] === undefined
-                ? {}
-                : { prompt: yield* text(rawParams["prompt"]) }),
-            }
+          : Object.fromEntries(
+              yield* Effect.forEach(rawParams, ([key, item]) =>
+                Effect.map(text(item), (out) => [key, out] as const),
+              ),
+            )
       const oauth: OAuth | undefined =
         block === undefined
           ? undefined
@@ -353,8 +355,7 @@ const resolveWith = <E, R>(
               ...(block.scopes === undefined
                 ? {}
                 : { scopes: yield* Effect.forEach(block.scopes, text) }),
-              ...(authorizationParams === undefined ||
-              Object.keys(authorizationParams).length === 0
+              ...(authorizationParams === undefined
                 ? {}
                 : { authorizationParams }),
             }
