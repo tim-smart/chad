@@ -12,7 +12,7 @@ const until = async (done: () => boolean) => {
   while (!done()) await new Promise((resolve) => setTimeout(resolve, 5))
 }
 
-it("a refresh sent while another of the same token saves its client joins it, and the rotated tokens stay installed", async () => {
+it("a refresh sent while another of the same token saves its client joins it, a later refresh's tokens are not replaced by the first's late save, and the newest tokens are on the volume", async () => {
   const fake = await OAuth.make()
   onTestFinished(fake.close)
   const data = mkdtempSync(join(tmpdir(), "chad-unit-"))
@@ -83,14 +83,21 @@ it("a refresh sent while another of the same token saves its client joins it, an
   await until(
     () => !oauth.signedIn(target) || oauth.hidden().includes(fake.access()!),
   )
+  // A third refreshes the tokens the second installed, and installs the next, while the first still waits.
+  const rotated = fake.access()
+  const c = auth(provider, { serverUrl: fake.url, fetchFn })
+  await until(
+    () => fake.access() !== rotated && oauth.hidden().includes(fake.access()!),
+  )
   delete store.paused
   release()
 
-  expect(await Promise.allSettled([a, b])).toEqual([
+  expect(await Promise.allSettled([a, b, c])).toEqual([
+    { status: "fulfilled", value: "AUTHORIZED" },
     { status: "fulfilled", value: "AUTHORIZED" },
     { status: "fulfilled", value: "AUTHORIZED" },
   ])
-  expect(fake.exchanges().length - sent).toBe(1)
+  expect(fake.exchanges().length - sent).toBe(2)
   const installed = JSON.parse(readFileSync(path, "utf8")).linear.tokens
   expect(installed.access_token).toBe(fake.access())
 })

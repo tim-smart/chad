@@ -81,6 +81,11 @@ export interface Target {
      * may save the client, which waits on the volume.
      */
     readonly sending: Map<string, Promise<Answer>>
+    /**
+     * Every access token a layer's later save replaced. A caller that shared a refresh can come to save its tokens
+     * after another installed them and a later refresh replaced them, and its save is then dropped.
+     */
+    readonly retired: Set<string>
   }
 }
 
@@ -598,14 +603,24 @@ export const make = Effect.fnUntraced(function* (options: {
         passTokens(tokens)
         mine()
         // A layer only refreshes the tokens of a sign-in that is stored. It never makes one.
-        if (sign === undefined && own(target)?.tokens === undefined) {
+        const stored = own(target)?.tokens
+        if (sign === undefined && stored === undefined) {
           throw lost("nothing-stored")
+        }
+        const { trail } = target
+        if (sign === undefined) {
+          // Tokens already installed, or replaced since, by a caller that shared this refresh or by a later one.
+          if (
+            tokens.access_token === stored?.access_token ||
+            trail.retired.has(tokens.access_token)
+          )
+            return
+          if (stored !== undefined) trail.retired.add(stored.access_token)
         }
         update(target, (entry) => {
           entry.tokens = tokens
         })
         refused.delete(name)
-        const { trail } = target
         delete trail.refresh
         delete trail.dropped
         // A refresh that joined the one that gave these has its answer already, and the next is sent anew.
@@ -787,7 +802,7 @@ export const make = Effect.fnUntraced(function* (options: {
         ),
         oauth,
         passed,
-        trail: { sending: new Map() },
+        trail: { sending: new Map(), retired: new Set() },
         scrub: McpFile.scrubber([resolved], () => [
           ...hidden(),
           ...passed,
