@@ -70,12 +70,16 @@ export interface Target {
     /** What the SDK last asked the provider to drop. */
     dropped?: Scope
     /**
-     * Whether a refresh gave tokens that no request has had a success with since. Only then is a 401 the SDK reports
-     * after a refresh its own, and not a server's text that says the same.
+     * The access token a refresh last gave, until a request with it succeeds, and whether a request with it was
+     * answered 401. Only then is a 401 the SDK reports after a refresh about chad's sign-in: the SDK reports one for any
+     * request of the transport, an older token's included, and a server's own text may say the same.
      */
-    renewed?: boolean
-    /** Each refresh on its way, by the form it sends, which a second refresh of the same token joins. */
-    readonly sending: Map<string, Promise<Response>>
+    renewed?: { readonly token: string; refused: boolean }
+    /**
+     * Each refresh on its way, by its URL and the form it sends, which a second refresh of the same token joins. It is
+     * on its way until its answer is read whole, after which the SDK saves its tokens before anything else runs.
+     */
+    readonly sending: Map<string, Promise<Answer>>
   }
 }
 
@@ -110,6 +114,35 @@ export interface Loss {
 const refreshing = (init: RequestInit | undefined) =>
   init?.body instanceof URLSearchParams &&
   init.body.get("grant_type") === "refresh_token"
+
+/**
+ * An answer of the token endpoint, read whole, which each refresh that shares it is handed as its own response. A
+ * clone would not do: the SDK cancels the body of a redirect it follows, and a cancelled clone waits on the others.
+ * Of the endpoint's headers it keeps the two the SDK reads.
+ */
+interface Answer {
+  readonly status: number
+  readonly headers: Readonly<Record<string, string>>
+  readonly body: string
+}
+
+const answer = (status: number, headers: Headers, body: string): Answer => ({
+  status,
+  headers: Object.fromEntries(
+    ["content-type", "location"].flatMap((name) => {
+      const value = headers.get(name)
+      return value === null ? [] : [[name, value]]
+    }),
+  ),
+  body,
+})
+
+const responseOf = ({ status, headers, body }: Answer) =>
+  new Response(body === "" ? null : body, { status, headers })
+
+/** The access token a request to the server sends. */
+const bearerOf = (init: RequestInit | undefined) =>
+  new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "")
 
 /**
  * The OAuth error code of a token endpoint's refusal. Only a code the SDK knows is kept, so the endpoint cannot put
@@ -359,9 +392,10 @@ export const make = Effect.fnUntraced(function* (options: {
   const needsLogin = (name: string) => new Error(Messages.mcpNeedsLogin(name))
 
   /**
-   * Sends a layer's refresh and notes how the token endpoint answered. A refusal is handed to the SDK as its status and
-   * its code alone, with chad's own words for it: the SDK repeats the description of a refusal in the error a call
-   * fails with, which clanka logs and the status shows, and the endpoint may quote the request it refuses.
+   * Sends a layer's refresh and notes how the token endpoint answered. An answer other than a success is handed to the
+   * SDK as its status, its `Location` and its code alone, with chad's own words for it: the SDK repeats the
+   * description of a refusal in the error a call fails with, which clanka logs and the status shows, and the endpoint
+   * may quote the request it refuses. The SDK reads a redirect it does not follow as a refusal too.
    */
   const refresh = async (
     trail: Target["trail"],
@@ -371,9 +405,9 @@ export const make = Effect.fnUntraced(function* (options: {
     // A refresh that reaches no server leaves an empty answer.
     trail.refresh = {}
     const response = await fetch(url, init)
-    if (response.status < 400) {
+    if (response.ok) {
       trail.refresh = { status: response.status }
-      return response
+      return answer(response.status, response.headers, await response.text())
     }
     const error = await errorCodeOf(response)
     const refused = {
@@ -381,19 +415,21 @@ export const make = Effect.fnUntraced(function* (options: {
       ...(error === undefined ? {} : { error }),
     }
     trail.refresh = refused
-    return Response.json(
-      {
-        // The SDK reads any code it does not know as a server error, which a code it does not get is told as.
-        error:
-          error === undefined || error === "unrecognized"
-            ? "server_error"
-            : error,
-        error_description: Messages.mcpLoginLost({
-          path: "refresh-refused",
-          ...refused,
-        }),
-      },
-      { status: response.status },
+    const known = error !== undefined && error !== "unrecognized"
+    // A redirect with no code the SDK knows is one it words itself. A refusal's code the SDK does not know it reads as
+    // a server error, which one with no code is told as.
+    return answer(
+      response.status,
+      response.headers,
+      response.status < 400 && !known
+        ? ""
+        : JSON.stringify({
+            error: known ? error : "server_error",
+            error_description: Messages.mcpLoginLost({
+              path: "refresh-refused",
+              ...refused,
+            }),
+          }),
     )
   }
 
@@ -560,9 +596,11 @@ export const make = Effect.fnUntraced(function* (options: {
           entry.tokens = tokens
         })
         refused.delete(name)
-        delete target.trail.refresh
-        delete target.trail.dropped
-        if (sign === undefined) target.trail.renewed = true
+        const { trail } = target
+        delete trail.refresh
+        delete trail.dropped
+        if (sign === undefined)
+          trail.renewed = { token: tokens.access_token, refused: false }
         regained(name)
         // The layers built before this sign-in ran on another.
         if (sign !== undefined) replaced(name)
@@ -750,7 +788,10 @@ export const make = Effect.fnUntraced(function* (options: {
     needsLogin: (target) =>
       own(target)?.tokens === undefined || refused.has(target.name),
     refuses: (target, error) => {
-      if (!error.includes(stillUnauthorized) || target.trail.renewed !== true)
+      if (
+        !error.includes(stillUnauthorized) ||
+        target.trail.renewed?.refused !== true
+      )
         return false
       lose(target, "refused-after-refresh")
       refused.add(target.name)
@@ -765,24 +806,35 @@ export const make = Effect.fnUntraced(function* (options: {
       return lost?.binding === bindingOf(target) ? lost.loss : undefined
     },
     provider: (target) => providerOf(target),
-    fetch: (target) => (url, init) => {
+    fetch: (target) => async (url, init) => {
       const { trail } = target
-      if (!refreshing(init))
-        return fetch(url, init).then((response) => {
-          if (response.ok) delete trail.renewed
-          return response
-        })
+      if (!refreshing(init)) {
+        const response = await fetch(url, init)
+        const { renewed } = trail
+        if (renewed !== undefined && bearerOf(init) === renewed.token) {
+          if (response.status === 401) renewed.refused = true
+          else if (response.ok) delete trail.renewed
+        }
+        return response
+      }
       // Two calls whose token ended together each refresh it, and an authorization server that takes a refresh token
       // once would refuse the second and have the SDK drop the tokens the first was given. So they share one refresh.
-      const form = String(init?.body)
-      let sent = trail.sending.get(form)
+      const key = `${String(url)} ${String(init?.body)}`
+      let sent = trail.sending.get(key)
       if (sent === undefined) {
         sent = refresh(trail, url, init).finally(() =>
-          trail.sending.delete(form),
+          trail.sending.delete(key),
         )
-        trail.sending.set(form, sent)
-      }
-      return sent.then((response) => response.clone())
+        trail.sending.set(key, sent)
+      } else
+        runFork(
+          Logger.event(
+            "mcp.oauth-refresh-joined",
+            "An MCP server's refresh joined the one on its way",
+            { server: target.name },
+          ),
+        )
+      return responseOf(await sent)
     },
     refusing: (name) => {
       const unauthorized = () => {

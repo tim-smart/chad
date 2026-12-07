@@ -509,16 +509,66 @@ test("an http server with an oauth key comes up needing a login and nothing unat
     grant_type: "refresh_token",
   })
 
-  // Two calls whose token has ended refresh it at once. The authorization server takes a refresh token once, so they
-  // share one refresh, and both go through.
+  // Two calls whose token has ended refresh it. The second gets its 401 once the first's refresh has its headers and
+  // not yet its tokens. The authorization server takes a refresh token once, so the second joins the first's
+  // refresh, and both go through.
   fake.expire()
   const before = fake.exchanges().length
-  const together = await turn(
+  const answering = fake.hold("/token", { headers: true })
+  const second = fake.hold("/mcp", { holding: '"x":9' })
+  const sharing = turn(
     running,
     tries("Promise.all([mcp.slack.echo({ x: 8 }), mcp.slack.echo({ x: 9 })])"),
   )
-  expect(results(together[1]).join("\n")).toContain('{"x":8},{"x":9}')
+  await answering.taken
+  await second.taken
+  second()
+  // The second refresh either joins the first or is sent on its own, and the first's tokens come once it has.
+  await eventually(
+    () => running.log(),
+    (lines) =>
+      fake.exchanges().length - before > 1 ||
+      lines.some(
+        ({ annotations }) =>
+          annotations["event"] === "mcp.oauth-refresh-joined",
+      ),
+  )
+  answering()
+  expect(results((await sharing)[1]).join("\n")).toContain('{"x":8},{"x":9}')
   expect(fake.exchanges().length - before).toBe(1)
+
+  // A call's 401 for the token that ended comes back while another call that refreshed it waits on its retry. The SDK
+  // reports that 401 as one after a refresh, but it is not about the new token, which the server takes.
+  fake.expire()
+  const old = fake.hold("/mcp", { holding: '"x":11' })
+  const refreshed401 = fake.hold("/token")
+  const overlapping = turn(
+    running,
+    tries(
+      `(async () => { const x = mcp.slack.echo({ x: 11 }).then(String, (error) => error.message); const y = mcp.slack.echo({ x: 12 }); const first = await x; return [first, await mcp.slack.echo({ x: 13 }), await y].join(" | ") })()`,
+    ),
+  )
+  await refreshed401.taken
+  const retry = fake.hold("/mcp", { holding: '"x":12' })
+  refreshed401()
+  await retry.taken
+  const after = fake.hold("/mcp", { holding: '"x":13' })
+  old()
+  await after.taken
+  after()
+  retry()
+  const overlapped = results((await overlapping)[1]).join("\n")
+  expect(overlapped).not.toContain(Messages.mcpNeedsLogin("slack"))
+  expect(overlapped).toContain('{"x":13} | {"x":12}')
+  expect((await running.chad(["status"])).stdout).toContain(
+    "mcp: slack, connected, 1 tools",
+  )
+
+  // A refresh the token endpoint moves within its origin is followed and goes through.
+  fake.expire()
+  fake.move(fake.url.replace(/\/mcp$/, "/token"))
+  const moved = await turn(running, tries("mcp.slack.echo({ x: 14 })"))
+  expect(results(moved[1]).join("\n")).toContain('{"x":14}')
 
   // A tool that fails in the words the SDK uses for a 401 after a refresh is a failed call, not a lost sign-in.
   const worded = await turn(
@@ -547,6 +597,13 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   fake.refuse("temporarily_unavailable")
   const quoted = await turn(running, tries("mcp.slack.echo({ x: 4 })"))
   expect(results(quoted[1]).join("\n")).toContain(unavailable)
+  // The SDK reads a redirect to another origin, which it does not follow, as a refusal.
+  fake.expire()
+  fake.move(
+    fake.url.replace("127.0.0.1", "localhost").replace(/\/mcp$/, "/token"),
+  )
+  const away = await turn(running, tries("mcp.slack.echo({ x: 15 })"))
+  expect(results(away[1]).join("\n")).toContain("HTTP 307 invalid_scope")
   fake.expire()
   fake.refuse("invalid_scope")
   const scoped = await running.chad(["mcp", "restart"])
@@ -554,7 +611,7 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   const scopedStatus = await running.chad(["status"])
   expect(scopedStatus.stdout).toContain("HTTP 400 invalid_scope")
   expect(
-    JSON.stringify([quoted, scoped, scopedStatus, running.log()]),
+    JSON.stringify([quoted, away, scoped, scopedStatus, running.log()]),
   ).not.toContain(quoting)
 
   /**
