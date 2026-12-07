@@ -175,3 +175,78 @@ it("a refusal that drops the sign-in is logged once and kept for the status, whe
     ])
   }
 })
+
+it("adds offline access and consent to Google's authorization endpoints without changing other parameters or non-Google endpoints", async () => {
+  const fake = await OAuth.make({
+    client: { id: "google-client", secret: "google-secret" },
+  })
+  onTestFinished(fake.close)
+  const data = mkdtempSync(join(tmpdir(), "chad-unit-"))
+  onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+  const oauth = await Effect.runPromise(
+    McpOAuth.make({ data, timeout: Duration.seconds(30) }).pipe(
+      Effect.provide(NodeServices.layer),
+    ),
+  )
+  const begin = (scopes?: ReadonlyArray<string>) =>
+    Effect.runPromise(
+      oauth.begin(
+        oauth.target("google-maps", {
+          config: { type: "http", url: fake.url },
+          oauth: {
+            clientId: "google-client",
+            clientSecret: "google-secret",
+            redirectUrl: "https://chad.example.com/oauth/callback",
+            ...(scopes === undefined ? {} : { scopes }),
+          },
+          values: new Map(),
+        })!,
+      ),
+    )
+
+  // Both trusted Google endpoints get access_type=offline and prompt=consent while preserving SDK and endpoint params.
+  fake.authorizeAt("https://accounts.google.com/o/oauth2/v2/auth")
+  const v2 = new URL(await begin(["https://www.googleapis.com/auth/maps"]))
+  expect(`${v2.origin}${v2.pathname}`).toBe(
+    "https://accounts.google.com/o/oauth2/v2/auth",
+  )
+  expect(v2.searchParams.get("access_type")).toBe("offline")
+  expect(v2.searchParams.getAll("prompt")).toEqual(["consent"])
+  expect(v2.searchParams.get("response_type")).toBe("code")
+  expect(v2.searchParams.get("client_id")).toBe("google-client")
+  expect(v2.searchParams.get("redirect_uri")).toBe(
+    "https://chad.example.com/oauth/callback",
+  )
+  expect(v2.searchParams.get("scope")).toBe(
+    "https://www.googleapis.com/auth/maps",
+  )
+  expect(v2.searchParams.get("code_challenge_method")).toBe("S256")
+  expect(v2.searchParams.get("code_challenge")).toBeTruthy()
+  expect(v2.searchParams.get("state")).toBeTruthy()
+  expect(v2.searchParams.get("resource")).toBe(fake.url)
+
+  // Existing prompt tokens and query params are preserved, and SDK's offline_access prompt is not duplicated.
+  fake.authorizeAt(
+    "https://accounts.google.com/o/oauth2/auth?prompt=select_account&hd=example.com",
+  )
+  const v1 = new URL(await begin(["openid", "offline_access"]))
+  expect(v1.searchParams.get("access_type")).toBe("offline")
+  expect(v1.searchParams.getAll("prompt")).toEqual(["select_account consent"])
+  expect(v1.searchParams.get("hd")).toBe("example.com")
+  expect(v1.searchParams.get("scope")).toBe("openid offline_access")
+  expect(v1.searchParams.get("state")).toBeTruthy()
+
+  // Non-Google, non-HTTPS, lookalike, and wrong-path endpoints are left unchanged.
+  for (const endpoint of [
+    undefined,
+    "http://accounts.google.com/o/oauth2/v2/auth",
+    "https://accounts.google.com.evil.example/o/oauth2/v2/auth",
+    "https://accounts.google.com/o/oauth2/v2/auth/extra",
+    "https://user@accounts.google.com/o/oauth2/v2/auth",
+  ]) {
+    fake.authorizeAt(endpoint)
+    const link = new URL(await begin())
+    expect(link.searchParams.has("access_type")).toBe(false)
+    expect(link.searchParams.has("prompt")).toBe(false)
+  }
+})

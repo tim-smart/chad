@@ -253,6 +253,39 @@ const noRegistration = "does not support dynamic client registration"
 /** The SDK's words for a server that answers 401 to the token a refresh has just given. */
 const stillUnauthorized = "Server returned 401 after successful authentication"
 
+/** Google's OAuth 2.0 authorization endpoints, which only issue a refresh token when offline access is requested. */
+const googleAuthorizationEndpoints = new Set([
+  "https://accounts.google.com/o/oauth2/v2/auth",
+  "https://accounts.google.com/o/oauth2/auth",
+])
+
+/**
+ * Adds Google's offline-access parameters when the SDK's authorization URL targets a Google authorization endpoint.
+ * Google omits refresh tokens unless `access_type=offline` is set, and re-authorizing an existing grant also requires
+ * `prompt=consent`.
+ */
+const authorizationUrlFor = (url: URL): URL => {
+  if (
+    url.username !== "" ||
+    url.password !== "" ||
+    !googleAuthorizationEndpoints.has(`${url.origin}${url.pathname}`)
+  )
+    return url
+  const next = new URL(url)
+  next.searchParams.set("access_type", "offline")
+  const prompts = [
+    ...new Set(
+      next.searchParams
+        .getAll("prompt")
+        .flatMap((value) => value.split(/\s+/))
+        .filter((token) => token !== ""),
+    ),
+  ]
+  if (!prompts.includes("consent")) prompts.push("consent")
+  next.searchParams.set("prompt", prompts.join(" "))
+  return next
+}
+
 /** What a provider answers the SDK with once a newer sign-in or a sign-out has taken the place of its own. */
 class Replaced extends Error {}
 
@@ -653,7 +686,7 @@ export const make = Effect.fnUntraced(function* (options: {
           refused.add(name)
           throw lost("no-refresh-token")
         }
-        sign.url = url
+        sign.url = authorizationUrlFor(url)
       },
       saveCodeVerifier: (verifier) => {
         pass(verifier)

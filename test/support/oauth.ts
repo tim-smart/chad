@@ -54,6 +54,8 @@ export interface FakeOAuth {
     path: string,
     options?: { readonly holding?: string; readonly headers?: boolean },
   ) => Release
+  /** Overrides the `authorization_endpoint` advertised in discovery metadata, or resets to this fake's own. */
+  readonly authorizeAt: (endpoint: string | undefined) => void
   /** Opens an authorization URL as the owner's browser does, approves, and gives the address it is sent to. */
   readonly approve: (url: string) => Promise<string>
   readonly close: () => Promise<void>
@@ -93,6 +95,7 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
   let brief = false
   let refusing: string | undefined
   let moving: { readonly location: string; readonly error: string } | undefined
+  let authorizationEndpoint: string | undefined
   const holds: Array<Hold> = []
 
   const server = createServer((request, response) => {
@@ -183,7 +186,7 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
       if (url.pathname === "/.well-known/oauth-authorization-server")
         return json(200, {
           issuer: base,
-          authorization_endpoint: `${base}/authorize`,
+          authorization_endpoint: authorizationEndpoint ?? `${base}/authorize`,
           token_endpoint: `${base}/token`,
           ...(options.client
             ? {}
@@ -316,6 +319,9 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
         take: taken.resolve,
       })
       return Object.assign(() => gate.resolve(), { taken: taken.promise })
+    },
+    authorizeAt: (endpoint) => {
+      authorizationEndpoint = endpoint
     },
     approve: async (url) => {
       const response = await fetch(url, { redirect: "manual" })
