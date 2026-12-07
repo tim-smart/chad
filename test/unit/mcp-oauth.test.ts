@@ -62,7 +62,7 @@ const signedIn = async () => {
   return { fake, store, make, resolved, path }
 }
 
-it("a refresh sent while another of the same token saves its client joins it, later refreshes' tokens are not replaced by the first's late save, the newest tokens are on the volume and refresh after a start, and nothing of the refreshes is kept", async () => {
+it("a refresh sent while another of the same token saves its client joins it, later refreshes' tokens are not replaced by the first's late save, which leaves a refresh still sent to be shared, the newest tokens are on the volume and refresh after a start, and nothing of the refreshes is kept", async () => {
   const { fake, store, make, resolved, path } = await signedIn()
 
   // A client stored before the SDK stamped its issuer, which the SDK saves with the stamp after its next refresh and
@@ -98,18 +98,29 @@ it("a refresh sent while another of the same token saves its client joins it, la
     third = true
   })
   await until(() => third || target.trail.issued.size === 0)
-  // A fourth refreshes them and installs the next, while the first still waits.
+  // A fourth refreshes them and its refresh token is spent, but the body of its answer has not come when the first
+  // saves at last. The fourth's refresh is still the one a fifth of the same tokens shares.
   fake.reuse(undefined)
-  const shared = fake.access()
+  const body = fake.hold("/token", { headers: true })
   const d = auth(provider, { serverUrl: fake.url, fetchFn })
-  await until(
-    () => fake.access() !== shared && oauth.hidden().includes(fake.access()!),
-  )
+  await body.taken
   delete store.paused
   release()
+  await Promise.allSettled([a, b])
+  expect(target.trail.sending.size).toBe(1)
+  let refreshing = false
+  const e = auth(provider, {
+    serverUrl: fake.url,
+    fetchFn: (url, init) => {
+      if (new URL(url).pathname === "/token") refreshing = true
+      return fetchFn(url, init)
+    },
+  })
+  await until(() => refreshing)
+  body()
 
-  expect(await Promise.allSettled([a, b, c, d])).toEqual(
-    Array.from({ length: 4 }, () => ({
+  expect(await Promise.allSettled([a, b, c, d, e])).toEqual(
+    Array.from({ length: 5 }, () => ({
       status: "fulfilled",
       value: "AUTHORIZED",
     })),

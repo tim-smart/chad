@@ -141,8 +141,11 @@ interface Issued {
   installed: boolean
   /** The callers that have the tokens and have not saved them. */
   holders: number
-  /** The refreshes that gave them, by their key in `sending`, which are done once the tokens are saved. */
-  readonly sent: Set<string>
+  /**
+   * The refreshes that gave them, by their key in `sending`, which are done once the tokens are saved. The first save
+   * releases each that is still under its key, since a later refresh of the same form takes the key once it is free.
+   */
+  readonly sent: Map<string, Promise<Answer>>
 }
 
 /** What a refresh's tokens are known by: the access token and the refresh token the SDK saves. */
@@ -654,7 +657,9 @@ export const make = Effect.fnUntraced(function* (options: {
         const key = issuedKey(tokens.access_token, tokens.refresh_token)
         const issued = sign === undefined ? trail.issued.get(key) : undefined
         if (issued !== undefined) {
-          for (const sent of issued.sent) trail.sending.delete(sent)
+          for (const [form, sent] of issued.sent)
+            if (trail.sending.get(form) === sent) trail.sending.delete(form)
+          issued.sent.clear()
           if (--issued.holders <= 0) trail.issued.delete(key)
           // Another caller installed them.
           if (issued.installed) return
@@ -916,10 +921,10 @@ export const make = Effect.fnUntraced(function* (options: {
         const tokens = trail.issued.get(answered.issued) ?? {
           installed: false,
           holders: 0,
-          sent: new Set(),
+          sent: new Map(),
         }
         tokens.holders++
-        tokens.sent.add(key)
+        tokens.sent.set(key, sent)
         trail.issued.set(answered.issued, tokens)
       }
       return responseOf(answered)
