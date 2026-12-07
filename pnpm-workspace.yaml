@@ -33,5 +33,9 @@ minimumReleaseAgeExclude:
 
 # dfx 1.1.2 closes the gateway with the same reason for every reconnect. The patch names the trigger in the close
 # reason, for chad's `chat.disconnected` line. Drop it once dfx does this itself.
+# clanka 0.29.2 gives an HTTP server's transport no fetch of its own. The patch lets chad pass one, which is where it
+# hears the status and OAuth error code of a refresh the authorization server refused, for `mcp.oauth-lost`. Drop it
+# once clanka takes a fetch itself.
 patchedDependencies:
+  clanka@0.29.2: patches/clanka@0.29.2.patch
   dfx@1.1.2: patches/dfx@1.1.2.patch

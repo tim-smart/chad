@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net"
 export interface Options {
   /** The client the owner registered, which the token endpoint asks the secret of. With none, clients register. */
   readonly client?: { readonly id: string; readonly secret: string }
-  /** The tools the MCP server lists. */
+  /** The tools the MCP server lists. Each echoes its arguments, or fails with the text of an `error` argument. */
   readonly tools?: ReadonlyArray<string>
 }
 
@@ -41,13 +41,33 @@ export interface FakeOAuth {
   /** Makes the token endpoint refuse its next request with this error, whatever the request holds. */
   readonly refuse: (error: string) => void
   /**
-   * Keeps the answer to the next request of a path back until the release it gives is called. The request is taken
-   * as it comes, so a token it gives is issued before the answer is let go.
+   * Makes the token endpoint answer its next request with a 307 to `location`, whose body is a refusal with this error
+   * that quotes the request as a refusal does.
    */
-  readonly hold: (path: string) => () => void
+  readonly move: (location: string, error: string) => void
+  /**
+   * Keeps the answer to the next request of a path back until the release it gives is called: the next whose body
+   * holds `holding`, when it is given. With `headers` the status and headers go at once and only the body waits. The
+   * request is taken as it comes, so a token it gives is issued before the answer is let go.
+   */
+  readonly hold: (
+    path: string,
+    options?: { readonly holding?: string; readonly headers?: boolean },
+  ) => Release
   /** Opens an authorization URL as the owner's browser does, approves, and gives the address it is sent to. */
   readonly approve: (url: string) => Promise<string>
   readonly close: () => Promise<void>
+}
+
+/** Lets a held answer go. `taken` settles once a request the hold applies to has come. */
+export type Release = (() => void) & { readonly taken: Promise<void> }
+
+interface Hold {
+  readonly path: string
+  readonly holding: string | undefined
+  readonly headers: boolean
+  readonly gate: Promise<void>
+  readonly take: () => void
 }
 
 const body = async (request: IncomingMessage) => {
@@ -72,23 +92,39 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
   let rejecting = false
   let brief = false
   let refusing: string | undefined
-  const held = new Map<string, Promise<void>>()
+  let moving: { readonly location: string; readonly error: string } | undefined
+  const holds: Array<Hold> = []
 
   const server = createServer((request, response) => {
     /** The hold this request's answer waits on. */
-    let gate: Promise<void> | undefined
+    let hold: Hold | undefined
     const json = (status: number, value: unknown, headers = {}) => {
-      void Promise.resolve(gate).then(() => {
+      const head = () => {
         response.writeHead(status, {
           "content-type": "application/json",
           ...headers,
         })
+        response.flushHeaders()
+      }
+      if (hold?.headers) head()
+      void Promise.resolve(hold?.gate).then(() => {
+        if (!hold?.headers) head()
         response.end(JSON.stringify(value))
       })
     }
     const base = `http://${request.headers.host}`
     const url = new URL(request.url ?? "/", base)
     void (async () => {
+      const sent = await body(request)
+      const index = holds.findIndex(
+        ({ path, holding }) =>
+          path === url.pathname &&
+          (holding === undefined || sent.includes(holding)),
+      )
+      if (index !== -1) {
+        hold = holds.splice(index, 1)[0]!
+        hold.take()
+      }
       if (url.pathname === "/mcp") {
         if (
           rejecting ||
@@ -103,7 +139,7 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
             },
           )
         if (request.method !== "POST") return json(405, {})
-        const { id, method, params } = JSON.parse(await body(request))
+        const { id, method, params } = JSON.parse(sent)
         const result = (value: unknown) =>
           json(200, { jsonrpc: "2.0", id, result: value })
         if (method === "initialize")
@@ -122,6 +158,13 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
           })
         if (method === "tools/call") {
           if (brief) access = undefined
+          // A tool fails with the text its `error` argument holds, as a server words its own failures.
+          const error = params.arguments?.error
+          if (typeof error === "string")
+            return result({
+              isError: true,
+              content: [{ type: "text", text: error }],
+            })
           return result({
             content: [
               { type: "text", text: JSON.stringify(params.arguments ?? {}) },
@@ -132,8 +175,6 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
         return result({})
       }
       asked.push(url.pathname)
-      gate = held.get(url.pathname)
-      held.delete(url.pathname)
       if (url.pathname === "/.well-known/oauth-protected-resource")
         return json(200, {
           resource: `${base}/mcp`,
@@ -154,7 +195,7 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
           scopes_supported: ["read"],
         })
       if (url.pathname === "/register" && options.client === undefined) {
-        const registration = JSON.parse(await body(request))
+        const registration = JSON.parse(sent)
         registrations.push(registration)
         const id = `registered-${registrations.length}`
         clients.add(id)
@@ -176,13 +217,21 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
         return response.writeHead(302, { location: to.toString() }).end()
       }
       if (url.pathname === "/token") {
-        const sent = await body(request)
         const form = Object.fromEntries(new URLSearchParams(sent))
         exchanges.push(form)
         // A refusal quotes the request as it was sent, as a server's error may, which chad must keep out of what it
         // prints in that encoding too.
         const refuse = (error: string) =>
           json(400, { error, error_description: `refused ${sent}` })
+        if (moving !== undefined) {
+          const { location, error } = moving
+          moving = undefined
+          return json(
+            307,
+            { error, error_description: `refused ${sent}` },
+            { location },
+          )
+        }
         if (refusing !== undefined) {
           const error = refusing
           refusing = undefined
@@ -253,15 +302,20 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
     refuse: (error) => {
       refusing = error
     },
-    hold: (path) => {
-      let release = () => {}
-      held.set(
+    move: (location, error) => {
+      moving = { location, error }
+    },
+    hold: (path, options = {}) => {
+      const gate = Promise.withResolvers<void>()
+      const taken = Promise.withResolvers<void>()
+      holds.push({
         path,
-        new Promise((resolve) => {
-          release = resolve
-        }),
-      )
-      return release
+        holding: options.holding,
+        headers: options.headers ?? false,
+        gate: gate.promise,
+        take: taken.resolve,
+      })
+      return Object.assign(() => gate.resolve(), { taken: taken.promise })
     },
     approve: async (url) => {
       const response = await fetch(url, { redirect: "manual" })

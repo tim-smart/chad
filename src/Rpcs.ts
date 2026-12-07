@@ -143,7 +143,7 @@ export const Report = Schema.Struct({
   ),
   /** The repo skills that hide a bundled skill of the same name. */
   hiding: Schema.optionalKey(Schema.Array(Schema.String)),
-  /** Each MCP server, with its tool count or the first line of its error. */
+  /** Each MCP server, with its tool count, the first line of its error, or why its sign-in stopped working. */
   mcp: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({

@@ -382,8 +382,12 @@ test("a running turn's call in flight is cut by a restart, a call during the reb
   expect(results(next[1]).join("\n")).toContain("fresh")
 }, 60_000)
 
-const needsLogin = (name: string) =>
-  Messages.mcpServerLine({ name, state: "needs-login" })
+const needsLogin = (name: string, error?: string) =>
+  Messages.mcpServerLine({
+    name,
+    state: "needs-login",
+    ...(error === undefined ? {} : { error }),
+  })
 
 /** The stored sign-ins, by server name. */
 const signIns = (data: string): Record<string, Record<string, unknown>> =>
@@ -505,13 +509,117 @@ test("an http server with an oauth key comes up needing a login and nothing unat
     grant_type: "refresh_token",
   })
 
-  // The authorization server refuses a refresh in words that quote the request as it was sent. What the call fails
-  // with holds neither the client secret nor the refresh token.
+  // Two calls whose token has ended refresh it. The second gets its 401 once the first's refresh has its headers and
+  // not yet its tokens. The authorization server takes a refresh token once, so the second joins the first's
+  // refresh, and both go through.
+  fake.expire()
+  const before = fake.exchanges().length
+  const answering = fake.hold("/token", { headers: true })
+  const second = fake.hold("/mcp", { holding: '"x":9' })
+  const sharing = turn(
+    running,
+    tries("Promise.all([mcp.slack.echo({ x: 8 }), mcp.slack.echo({ x: 9 })])"),
+  )
+  await answering.taken
+  await second.taken
+  second()
+  // The second refresh either joins the first or is sent on its own, and the first's tokens come once it has.
+  await eventually(
+    () => running.log(),
+    (lines) =>
+      fake.exchanges().length - before > 1 ||
+      lines.some(
+        ({ annotations }) =>
+          annotations["event"] === "mcp.oauth-refresh-joined",
+      ),
+  )
+  answering()
+  expect(results((await sharing)[1]).join("\n")).toContain('{"x":8},{"x":9}')
+  expect(fake.exchanges().length - before).toBe(1)
+
+  // A call's 401 for the token that ended comes back while another call that refreshed it waits on its retry. The SDK
+  // reports that 401 as one after a refresh, but it is not about the new token, which the server takes.
+  fake.expire()
+  const old = fake.hold("/mcp", { holding: '"x":11' })
+  const refreshed401 = fake.hold("/token")
+  const overlapping = turn(
+    running,
+    tries(
+      `(async () => { const x = mcp.slack.echo({ x: 11 }).then(String, (error) => error.message); const y = mcp.slack.echo({ x: 12 }); const first = await x; return [first, await mcp.slack.echo({ x: 13 }), await y].join(" | ") })()`,
+    ),
+  )
+  await refreshed401.taken
+  const retry = fake.hold("/mcp", { holding: '"x":12' })
+  refreshed401()
+  await retry.taken
+  const after = fake.hold("/mcp", { holding: '"x":13' })
+  old()
+  await after.taken
+  after()
+  retry()
+  const overlapped = results((await overlapping)[1]).join("\n")
+  expect(overlapped).not.toContain(Messages.mcpNeedsLogin("slack"))
+  expect(overlapped).toContain('{"x":13} | {"x":12}')
+  expect((await running.chad(["status"])).stdout).toContain(
+    "mcp: slack, connected, 1 tools",
+  )
+
+  // A refresh the token endpoint moves within its origin is followed and goes through.
+  fake.expire()
+  fake.move(fake.url.replace(/\/mcp$/, "/token"), "invalid_scope")
+  const moved = await turn(running, tries("mcp.slack.echo({ x: 14 })"))
+  expect(results(moved[1]).join("\n")).toContain('{"x":14}')
+
+  // A tool that fails in the words the SDK uses for a 401 after a refresh is a failed call, not a lost sign-in.
+  const worded = await turn(
+    running,
+    tries(
+      'mcp.slack.echo({ error: "Server returned 401 after successful authentication" })',
+    ),
+  )
+  expect(results(worded[1]).join("\n")).not.toContain(
+    Messages.mcpNeedsLogin("slack"),
+  )
+  expect((await running.chad(["status"])).stdout).toContain(
+    "mcp: slack, connected, 1 tools",
+  )
+
+  // The authorization server refuses a refresh in words that quote the request as it was sent, under a code the SDK
+  // reports as it is: once to a call, and once as the server connects. Nothing of the words reaches the call, the
+  // rebuild, the status or the log, only the status and the code.
+  const quoting = "refused grant_type=refresh_token"
+  const unavailable = Messages.mcpLoginLost({
+    path: "refresh-refused",
+    status: 400,
+    error: "temporarily_unavailable",
+  })
   fake.expire()
   fake.refuse("temporarily_unavailable")
   const quoted = await turn(running, tries("mcp.slack.echo({ x: 4 })"))
-  expect(results(quoted[1]).join("\n")).toContain("refused grant_type")
-  expect(results(quoted[1]).join("\n")).not.toContain("canary")
+  expect(results(quoted[1]).join("\n")).toContain(unavailable)
+  // The SDK reads a redirect to another origin, which it does not follow, as a refusal.
+  fake.expire()
+  fake.move(
+    fake.url.replace("127.0.0.1", "localhost").replace(/\/mcp$/, "/token"),
+    "invalid_scope",
+  )
+  const away = await turn(running, tries("mcp.slack.echo({ x: 15 })"))
+  expect(results(away[1]).join("\n")).toContain(
+    Messages.mcpLoginLost({
+      path: "refresh-refused",
+      status: 307,
+      error: "invalid_scope",
+    }),
+  )
+  fake.expire()
+  fake.refuse("invalid_scope")
+  const scoped = await running.chad(["mcp", "restart"])
+  expect(scoped.stdout).toContain("HTTP 400 invalid_scope")
+  const scopedStatus = await running.chad(["status"])
+  expect(scopedStatus.stdout).toContain("HTTP 400 invalid_scope")
+  expect(
+    JSON.stringify([quoted, away, scoped, scopedStatus, running.log()]),
+  ).not.toContain(quoting)
 
   /**
    * The owner signs out and in again while a refresh of the old sign-in is still on its way, and the authorization
@@ -563,10 +671,7 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   // A refusal the SDK answers by dropping the tokens and trying again, which must not be the new sign-in's.
   const retried = await outlived("invalid_grant", "mcp.oauth-stale")
   // A refusal the SDK reports as it is, with the old refresh token in it.
-  const reported = await outlived(
-    "temporarily_unavailable",
-    "refused grant_type",
-  )
+  const reported = await outlived("temporarily_unavailable", unavailable)
 
   // The server refuses the token a refresh has just given. The call says what to ask, as do the status, the next
   // turn's prompt and a rebuild, and the sign-in is kept for when the server takes it again.
@@ -581,7 +686,12 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   const next = await turn(running, undefined)
   expect(systemText(next[0])).toContain(Messages.mcpNeedsLogin("slack"))
   const rebuilt = await running.chad(["mcp", "restart"])
-  expect(rebuilt.stdout).toContain(needsLogin("slack"))
+  expect(rebuilt.stdout).toContain(
+    needsLogin(
+      "slack",
+      Messages.mcpLoginLost({ path: "refused-after-refresh" }),
+    ),
+  )
   const told = await turn(running, undefined)
   expect(systemText(told[0])).toContain(Messages.mcpNeedsLogin("slack"))
   fake.reject(false)
@@ -610,7 +720,9 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   )
   rmdirSync(blocked)
 
-  // The owner revokes chad. The call fails with what to ask, and no sign-in is begun for it.
+  // The owner revokes chad. The call fails with what to ask, and no sign-in is begun for it. The log and the status say
+  // the refresh was refused and why, with nothing of the refusal's text, which quotes the refresh token and the
+  // client secret.
   fake.revoke()
   // The new chat fake counts from one again, and what it counted before names the threads and messages of the turns
   // above.
@@ -622,6 +734,20 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   )
   const down = await again.chad(["status"])
   expect(down.stdout).toContain("mcp: slack, needs login")
+  expect(down.stdout).toContain("HTTP 400 invalid_grant")
+  const lost = await again.logged(
+    "mcp.oauth-lost",
+    (line) => line.annotations["path"] === "refresh-refused",
+  )
+  expect(lost.annotations).toMatchObject({
+    server: "slack",
+    status: 400,
+    error: "invalid_grant",
+    dropped: "tokens",
+  })
+  const logged = JSON.stringify(again.log())
+  expect(logged).not.toContain("canary")
+  expect(logged).not.toContain(secret)
   expect(signIns(again.data)["slack"]).not.toHaveProperty("pending")
   expect(fake.authorizations()).toHaveLength(asked)
 

@@ -1,0 +1,80 @@
+diff --git a/dist/McpServers.d.ts b/dist/McpServers.d.ts
+index 55dbb9073776f217dab27ed3463af1c5f4675d15..86a0cb055bc484a65301f276ef5a62a6bc3ad4ee 100644
+--- a/dist/McpServers.d.ts
++++ b/dist/McpServers.d.ts
+@@ -1,5 +1,5 @@
+ import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
++import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+ import * as Context from "effect/Context";
+ import * as Duration from "effect/Duration";
+ import * as Effect from "effect/Effect";
+@@ -54,6 +54,11 @@ export type HttpServerConfig = typeof HttpServerConfig.Type;
+  * @category Config
+  */
+ export type AuthProviderFor = (name: string, config: HttpServerConfig) => OAuthClientProvider | undefined;
++/**
++ * The fetch an HTTP server's transport sends every request with, those of
++ * its `authProvider`'s refreshes included. With none it uses the global one.
++ */
++export type FetchFor = (name: string, config: HttpServerConfig) => FetchLike | undefined;
+ /**
+  * @since 1.0.0
+  * @category Config
+@@ -176,7 +181,7 @@ export declare class McpServers extends McpServers_base {
+  * @since 1.0.0
+  * @category Layers
+  */
+-export declare const layer: (config: Readonly<Record<string, ServerEntry>>, authProvider?: AuthProviderFor | undefined) => Layer.Layer<McpServers>;
++export declare const layer: (config: Readonly<Record<string, ServerEntry>>, authProvider?: AuthProviderFor | undefined, fetchFor?: FetchFor | undefined) => Layer.Layer<McpServers>;
+ /**
+  * Like `layer`, with transports built by the caller.
+  *
+diff --git a/dist/McpServers.js b/dist/McpServers.js
+index 8fc601e9c71393da3b4efbc9dc07ce128f36d224..5cbc2348844e171cdb631597fdf730d5dabcba97 100644
+--- a/dist/McpServers.js
++++ b/dist/McpServers.js
+@@ -109,7 +109,7 @@ export class McpServers extends Context.Service()("clanka/McpServers") {
+  * @since 1.0.0
+  * @category Layers
+  */
+-export const layer = (config, authProvider) => fromEntries(Object.entries(config).map(([name, entry]) => toEntry(name, entry, authProvider)));
++export const layer = (config, authProvider, fetchFor) => fromEntries(Object.entries(config).map(([name, entry]) => toEntry(name, entry, authProvider, fetchFor)));
+ /**
+  * Like `layer`, with transports built by the caller.
+  *
+@@ -188,7 +188,7 @@ export const identifier = (name) => {
+         id = `_${id}`;
+     return reservedWords.has(id) ? `${id}_` : id;
+ };
+-const toEntry = (name, entry, authProvider) => {
++const toEntry = (name, entry, authProvider, fetchFor) => {
+     switch (entry.type) {
+         case "unavailable":
+             return { name, error: entry.error };
+@@ -215,7 +215,7 @@ const toEntry = (name, entry, authProvider) => {
+             return {
+                 name,
+                 open: () => ({
+-                    transport: new HttpTransport(new URL(entry.url), unwrapRecord(entry.headers), authProvider?.(name, entry)),
++                    transport: new HttpTransport(new URL(entry.url), unwrapRecord(entry.headers), authProvider?.(name, entry), fetchFor?.(name, entry)),
+                     stderr: undefined,
+                 }),
+                 connectTimeout: entry.connectTimeout,
+@@ -230,7 +230,7 @@ const toEntry = (name, entry, authProvider) => {
+  */
+ class HttpTransport extends StreamableHTTPClientTransport {
+     reconnection;
+-    constructor(url, headers, authProvider) {
++    constructor(url, headers, authProvider, fetch) {
+         // The SDK defaults.
+         const reconnection = {
+             initialReconnectionDelay: 1000,
+@@ -242,6 +242,7 @@ class HttpTransport extends StreamableHTTPClientTransport {
+             requestInit: { headers },
+             reconnectionOptions: reconnection,
+             ...(authProvider === undefined ? {} : { authProvider }),
++            ...(fetch === undefined ? {} : { fetch }),
+         });
+         this.reconnection = reconnection;
+     }

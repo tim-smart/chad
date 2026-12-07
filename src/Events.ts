@@ -46,6 +46,8 @@ export const events = {
   "mcp.rebuilt": "Info",
   "mcp.oauth-unreadable": "Warn",
   "mcp.oauth-stale": "Info",
+  "mcp.oauth-lost": "Warn",
+  "mcp.oauth-refresh-joined": "Debug",
   "mcp.oauth-unwritable": "Error",
   "skill.skipped": "Warn",
   "skill.bundled-changed": "Info",

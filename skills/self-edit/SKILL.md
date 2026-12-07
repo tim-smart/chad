@@ -170,7 +170,7 @@ HTTP servers that use OAuth require an `oauth` block. Without it, chad won't ini
 - Never ask the owner to paste the callback URL or a token into chat; the URL contains the authorization code.
 - If the authorization server rejects the sign-in, chad reports only the OAuth error code (such as `invalid_grant`) and hides the rest of the response in case it echoes the code or client secret.
 - Completing a sign-in or signing out restarts all MCP servers, interrupting any in-flight calls.
-- chad refreshes OAuth tokens automatically and persists them across restarts. If a refresh is rejected or a refreshed token still gets 401, calls fail with `MCP server "<name>" needs the owner to sign in` and the server shows as `needs login`. Ask the owner to sign in again instead of retrying.
+- chad refreshes OAuth tokens automatically and persists them across restarts. If a refresh is rejected or a refreshed token still gets 401, calls fail with `MCP server "<name>" needs the owner to sign in` and the server shows as `needs login`. `chad status` adds the reason, and `chad logs --event mcp.oauth-lost` has the token endpoint's HTTP status and OAuth error code (see the diagnose skill). Ask the owner to sign in again instead of retrying.
 - Changing `url` or the `oauth` block invalidates the previous sign-in so old tokens are never sent to the updated config.
 
 ## Settings and secrets

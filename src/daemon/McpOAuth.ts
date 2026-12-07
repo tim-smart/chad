@@ -17,11 +17,15 @@ import {
   type OAuthClientProvider,
   type OAuthDiscoveryState,
 } from "@modelcontextprotocol/sdk/client/auth.js"
-import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js"
+import {
+  OAUTH_ERRORS,
+  OAuthError,
+} from "@modelcontextprotocol/sdk/server/auth/errors.js"
 import type {
   OAuthClientInformationMixed,
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js"
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js"
 import {
   Duration,
   Effect,
@@ -59,7 +63,140 @@ export interface Target {
    * out of a text.
    */
   readonly scrub: (text: string) => string
+  /** What a layer's refresh heard and dropped since its tokens were last saved, which a loss of the sign-in reports. */
+  readonly trail: {
+    /** What the last refresh heard of the token endpoint, as the loss it makes when the SDK then gives up. */
+    refresh?: Omit<Loss, "dropped">
+    /** What the SDK last asked the provider to drop. */
+    dropped?: Scope
+    /**
+     * The access token a refresh last gave, until a request with it succeeds, and whether a request with it was
+     * answered 401. Only then is a 401 the SDK reports after a refresh about chad's sign-in: the SDK reports one for any
+     * request of the transport, an older token's included, and a server's own text may say the same.
+     */
+    renewed?: { readonly token: string; refused: boolean }
+    /** The refresh on its way, which a second refresh of the same token joins. */
+    sending?: Sending
+  }
 }
+
+/** What `invalidateCredentials` drops. */
+type Scope = Parameters<
+  NonNullable<OAuthClientProvider["invalidateCredentials"]>
+>[0]
+
+/**
+ * Why a signed-in server came to need a login, as `mcp.oauth-lost` logs it and the status shows it. It holds no token,
+ * secret or text of the authorization server's: its OAuth error code is one the SDK knows, or `unrecognized`.
+ */
+export interface Loss {
+  readonly path:
+    /** The token endpoint answered a refresh with an error. */
+    | "refresh-refused"
+    /** A refresh reached no server, or its answer was unusable. */
+    | "refresh-failed"
+    /** A refresh succeeded and the server answered 401 to the new token. */
+    | "refused-after-refresh"
+    /** The server answered 401 and no refresh token was stored. */
+    | "no-refresh-token"
+    /** The layer needed a client or tokens that nothing stored holds. */
+    | "nothing-stored"
+  readonly status?: number
+  readonly error?: string
+  /** `tokens` follows an `invalid_grant`, and `all` an `invalid_client` or `unauthorized_client`. */
+  readonly dropped?: Scope
+}
+
+/** The form of a refresh, as the SDK sends it to the token endpoint, and none for any other request. */
+const refreshOf = (init: RequestInit | undefined) =>
+  init?.body instanceof URLSearchParams &&
+  init.body.get("grant_type") === "refresh_token"
+    ? init.body
+    : undefined
+
+/**
+ * An answer of the token endpoint, read whole, which each refresh that shares it is handed as its own response. A
+ * clone would not do: the SDK cancels the body of a redirect it follows, and a cancelled clone waits on the others.
+ * Of the endpoint's headers it keeps the two the SDK reads.
+ */
+interface Answer {
+  readonly status: number
+  readonly headers: Readonly<Record<string, string>>
+  readonly body: string
+  /** What the tokens it gives are known by, `issuedKey`. None for a refusal, and for an answer that is no JSON object. */
+  readonly issued: string | undefined
+}
+
+/**
+ * A layer's refresh on its way. One that gave tokens is on its way until they are saved or the SDK gives up on it:
+ * before it saves them the SDK may save the client, which waits on the volume, and a refresh of the same token sent
+ * meanwhile joins this one. Each caller that shares it hands the provider its tokens to save. A layer installs only
+ * the tokens of the refresh on its way, so the first save installs them and ends it. A later save changes nothing,
+ * as it may come after a later refresh replaced them.
+ */
+interface Sending {
+  /** Its URL and the form it sends. */
+  readonly form: string
+  readonly answer: Promise<Answer>
+  /** `Answer.issued`, once it is answered. */
+  issued?: string
+}
+
+/** What a refresh's tokens are known by: the access token and the refresh token the SDK saves. */
+const issuedKey = (access: unknown, refresh: unknown) =>
+  JSON.stringify([access, refresh])
+
+/** The tokens a refresh's answer gives, as the SDK saves them: it keeps the spent refresh token when none is new. */
+const issuedBy = (spent: string | null, body: string): string | undefined => {
+  try {
+    const tokens: unknown = JSON.parse(body)
+    if (typeof tokens !== "object" || tokens === null) return undefined
+    const { access_token, refresh_token } = tokens as Record<string, unknown>
+    return issuedKey(access_token, refresh_token ?? spent)
+  } catch {
+    return undefined
+  }
+}
+
+const answer = (response: Response, body: string, issued?: string): Answer => ({
+  status: response.status,
+  headers: Object.fromEntries(
+    ["content-type", "location"].flatMap((name) => {
+      const value = response.headers.get(name)
+      return value === null ? [] : [[name, value]]
+    }),
+  ),
+  body,
+  issued,
+})
+
+/** Whether a refusal's code is one the SDK acts on, as it reads every other as a server error. */
+const knownCode = (error: string | undefined) =>
+  error !== undefined && error !== "unrecognized"
+
+const responseOf = ({ status, headers, body }: Answer) =>
+  new Response(body === "" ? null : body, { status, headers })
+
+/** The access token a request to the server sends. */
+const bearerOf = (init: RequestInit | undefined) =>
+  new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "")
+
+/**
+ * The OAuth error code of a token endpoint's refusal. Only a code the SDK knows is kept, so the endpoint cannot put
+ * text of its own in the log through its `error` field.
+ */
+const errorCodeOf = (response: Response): Promise<string | undefined> =>
+  response.json().then(
+    (body: unknown) => {
+      const error =
+        typeof body === "object" && body !== null && "error" in body
+          ? body.error
+          : undefined
+      if (typeof error !== "string") return undefined
+      return Object.hasOwn(OAUTH_ERRORS, error) ? error : "unrecognized"
+    },
+    () => undefined,
+  )
 
 /**
  * What a server's stored sign-in is bound to: its URL and every value of its `oauth` block. A server whose URL or
@@ -139,8 +276,12 @@ export interface McpOAuth {
   readonly refuses: (target: Target, error: string) => boolean
   /** Forgets which servers a layer was refused on, as each rebuild connects them again. */
   readonly reset: () => void
+  /** Why the server's sign-in stopped working, when a layer lost it since it was last signed in to. */
+  readonly loss: (target: Target) => Loss | undefined
   /** The provider a layer connects a signed-in server with. It refreshes, and never begins an authorization. */
   readonly provider: (target: Target) => OAuthClientProvider
+  /** The fetch a layer's transport for the server sends with, which notes how the token endpoint answers a refresh. */
+  readonly fetch: (target: Target) => FetchLike
   /** The provider of an HTTP server with no `oauth` key, which turns a 401 into what to change. */
   readonly refusing: (name: string) => OAuthClientProvider
   /** Every stored value that must reach no output: the tokens, a registered client's secret and a pending verifier. */
@@ -173,6 +314,13 @@ export const make = Effect.fnUntraced(function* (options: {
   const entries = new Map<string, Entry>()
   /** The servers whose running connection was answered 401 with nothing left to refresh. */
   const refused = new Set<string>()
+  /** Why each server's sign-in last stopped working, with the binding it stopped working for. */
+  const losses = new Map<
+    string,
+    { readonly binding: string; readonly loss: Loss }
+  >()
+  /** The servers whose loss is logged, which a saved token or a rebuild lets log again. */
+  const told = new Set<string>()
   /**
    * The newest sign-in or sign-out of each server name. A sign-in writes only while it is the newest, so an answer
    * that comes back late to one that was replaced, signed out of or timed out changes nothing.
@@ -281,6 +429,79 @@ export const make = Effect.fnUntraced(function* (options: {
   const needsLogin = (name: string) => new Error(Messages.mcpNeedsLogin(name))
 
   /**
+   * Sends a layer's refresh and notes how the token endpoint answered. An answer other than a success is handed to the
+   * SDK as its status, its `Location` and its code alone, with chad's own words for it: the SDK repeats the
+   * description of a refusal in the error a call fails with, which clanka logs and the status shows, and the endpoint
+   * may quote the request it refuses. The SDK reads a redirect it does not follow as a refusal too.
+   */
+  const refresh = async (
+    trail: Target["trail"],
+    url: string | URL,
+    init: RequestInit | undefined,
+    form: URLSearchParams,
+  ) => {
+    // A refresh that reaches no server has failed, as has one whose tokens the SDK then cannot use.
+    trail.refresh = { path: "refresh-failed" }
+    const response = await fetch(url, init)
+    if (response.ok) {
+      trail.refresh = { path: "refresh-failed", status: response.status }
+      const body = await response.text()
+      return answer(response, body, issuedBy(form.get("refresh_token"), body))
+    }
+    const error = await errorCodeOf(response)
+    const known = knownCode(error)
+    // A redirect with no code the SDK knows is one it words itself, and no refusal.
+    const refused = response.status >= 400 || known
+    const heard = {
+      path: refused ? "refresh-refused" : "refresh-failed",
+      status: response.status,
+      ...(error === undefined ? {} : { error }),
+    } as const
+    trail.refresh = heard
+    // A refusal's code the SDK does not know it reads as a server error, which one with no code is told as.
+    return answer(
+      response,
+      refused
+        ? JSON.stringify({
+            error: known ? error : "server_error",
+            error_description: Messages.mcpLoginLost(heard),
+          })
+        : "",
+    )
+  }
+
+  /**
+   * Notes that a layer's sign-in of the server stopped working, and logs why once. A refresh the layer sent since its
+   * tokens were last saved is why, whichever step then found nothing to go on with.
+   */
+  const lose = (target: Target, path: Loss["path"]) => {
+    const { name, trail } = target
+    if (told.has(name)) return
+    told.add(name)
+    const { refresh, dropped } = trail
+    delete trail.refresh
+    delete trail.dropped
+    const loss: Loss = {
+      ...(refresh ?? { path }),
+      ...(dropped === undefined ? {} : { dropped }),
+    }
+    losses.set(name, { binding: bindingOf(target), loss })
+    runFork(
+      Logger.event(
+        "mcp.oauth-lost",
+        "An MCP server's sign-in stopped working",
+        { server: name, ...loss },
+      ),
+    )
+  }
+  /** Forgets that a server's sign-in stopped working and why, once it has tokens again or none at all. */
+  const regained = (name: string) => {
+    refused.delete(name)
+    losses.delete(name)
+    told.delete(name)
+  }
+
+  /**
    * The provider of one server. `sign` is set for the owner's sign-in, which takes the URL the SDK would open and
    * sends no stored token, so the SDK authorizes anew in place of refreshing. Without it the provider is a layer's.
    */
@@ -336,6 +557,15 @@ export const make = Effect.fnUntraced(function* (options: {
     }
     const passTokens = (tokens: OAuthTokens | undefined) =>
       pass(tokens?.access_token, tokens?.refresh_token, tokens?.id_token)
+    /** What a layer fails the SDK with when it cannot go on, once it has noted why. */
+    const lost = (path: Loss["path"]) => {
+      if (sign === undefined) {
+        // The SDK gives up on the refresh on its way.
+        delete target.trail.sending
+        lose(target, path)
+      }
+      return needsLogin(name)
+    }
     const configured: OAuthClientInformationMixed | undefined =
       oauth.clientId === undefined
         ? undefined
@@ -366,7 +596,8 @@ export const make = Effect.fnUntraced(function* (options: {
         mine()
         const client = configured ?? own(target)?.client
         // A layer never registers a client: that is the first step of a sign-in.
-        if (client === undefined && sign === undefined) throw needsLogin(name)
+        if (client === undefined && sign === undefined)
+          throw lost("nothing-stored")
         pass(client?.client_secret)
         return client
       },
@@ -392,14 +623,25 @@ export const make = Effect.fnUntraced(function* (options: {
       saveTokens: (tokens) => {
         passTokens(tokens)
         mine()
-        // A layer only refreshes the tokens of a sign-in that is stored. It never makes one.
-        if (sign === undefined && own(target)?.tokens === undefined) {
-          throw needsLogin(name)
+        const { trail } = target
+        if (sign === undefined) {
+          // A layer only refreshes the tokens of a sign-in that is stored. It never makes one.
+          if (own(target)?.tokens === undefined) throw lost("nothing-stored")
+          // Another caller installed them, or a later refresh replaced them. See `Sending`.
+          if (
+            trail.sending?.issued !==
+            issuedKey(tokens.access_token, tokens.refresh_token)
+          )
+            return
+          delete trail.sending
+          trail.renewed = { token: tokens.access_token, refused: false }
         }
         update(target, (entry) => {
           entry.tokens = tokens
         })
-        refused.delete(name)
+        delete trail.refresh
+        delete trail.dropped
+        regained(name)
         // The layers built before this sign-in ran on another.
         if (sign !== undefined) replaced(name)
         return saved()
@@ -409,7 +651,7 @@ export const make = Effect.fnUntraced(function* (options: {
         mine()
         if (sign === undefined) {
           refused.add(name)
-          throw needsLogin(name)
+          throw lost("no-refresh-token")
         }
         sign.url = url
       },
@@ -427,19 +669,27 @@ export const make = Effect.fnUntraced(function* (options: {
       codeVerifier: () => {
         mine()
         const verifier = own(target)?.pending?.verifier
-        if (verifier === undefined) throw needsLogin(name)
+        if (verifier === undefined) throw lost("nothing-stored")
         pass(verifier)
         return verifier
       },
       invalidateCredentials: (scope) => {
         // A sign-in sent no stored token, so a code the server refused says nothing of the tokens in use.
         if (sign !== undefined && scope === "tokens") return
-        return change((entry) => {
+        if (sign === undefined) target.trail.dropped = scope
+        const signedIn = own(target)?.tokens !== undefined
+        const done = change((entry) => {
           if (scope === "all" || scope === "client") delete entry.client
           if (scope === "all" || scope === "tokens") delete entry.tokens
           if (scope === "all" || scope === "discovery") delete entry.discovery
           if (scope === "verifier") delete entry.pending
         })
+        // A layer's sign-in is gone with its tokens. The SDK only drops them for a refusal of the refresh, and its retry
+        // may fail before it asks the provider anything more, such as when the authorization server's metadata it
+        // finds again is not there. So the loss is noted now, and the retry's own loss is the same one.
+        if (sign === undefined && signedIn && own(target)?.tokens === undefined)
+          lose(target, "refresh-refused")
+        return done
       },
       saveDiscoveryState: (discovery) =>
         change((entry) => {
@@ -573,6 +823,7 @@ export const make = Effect.fnUntraced(function* (options: {
         ),
         oauth,
         passed,
+        trail: {},
         scrub: McpFile.scrubber([resolved], () => [
           ...hidden(),
           ...passed,
@@ -584,12 +835,71 @@ export const make = Effect.fnUntraced(function* (options: {
     needsLogin: (target) =>
       own(target)?.tokens === undefined || refused.has(target.name),
     refuses: (target, error) => {
-      if (!error.includes(stillUnauthorized)) return false
+      if (
+        target.trail.renewed?.refused !== true ||
+        !error.includes(stillUnauthorized)
+      )
+        return false
+      lose(target, "refused-after-refresh")
       refused.add(target.name)
       return true
     },
-    reset: () => refused.clear(),
+    reset: () => {
+      refused.clear()
+      told.clear()
+    },
+    loss: (target) => {
+      const lost = losses.get(target.name)
+      return lost?.binding === bindingOf(target) ? lost.loss : undefined
+    },
     provider: (target) => providerOf(target),
+    fetch: (target) => async (url, init) => {
+      const { trail } = target
+      const form = refreshOf(init)
+      if (form === undefined) {
+        const response = await fetch(url, init)
+        const { renewed } = trail
+        if (renewed !== undefined && bearerOf(init) === renewed.token) {
+          if (response.status === 401) renewed.refused = true
+          else if (response.ok) delete trail.renewed
+        }
+        return response
+      }
+      // Two calls whose token ended together each refresh it, and an authorization server that takes a refresh token
+      // once would refuse the second and have the SDK drop the tokens the first was given. So they share one refresh.
+      const key = `${String(url)} ${String(form)}`
+      let sent = trail.sending
+      if (sent?.form === key)
+        runFork(
+          Logger.event(
+            "mcp.oauth-refresh-joined",
+            "An MCP server's refresh joined the one on its way",
+            { server: target.name },
+          ),
+        )
+      else {
+        const forget = () => {
+          if (trail.sending === mine) delete trail.sending
+        }
+        const mine: Sending = {
+          form: key,
+          answer: refresh(trail, url, init, form).then(
+            (answered) => {
+              // One that gave no tokens is done once it is answered.
+              if (answered.issued === undefined) forget()
+              else mine.issued = answered.issued
+              return answered
+            },
+            (error: unknown) => {
+              forget()
+              throw error
+            },
+          ),
+        }
+        trail.sending = sent = mine
+      }
+      return responseOf(await sent.answer)
+    },
     refusing: (name) => {
       const unauthorized = () => {
         throw new Error(Messages.mcpUnauthorized(name))
@@ -701,7 +1011,7 @@ export const make = Effect.fnUntraced(function* (options: {
         return yield* Effect.fail(
           Messages.mcpLogoutUnsaved(name, written.failure),
         )
-      refused.delete(name)
+      regained(name)
       replaced(name)
       return true
     }),
