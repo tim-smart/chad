@@ -509,13 +509,53 @@ test("an http server with an oauth key comes up needing a login and nothing unat
     grant_type: "refresh_token",
   })
 
-  // The authorization server refuses a refresh in words that quote the request as it was sent. What the call fails
-  // with holds neither the client secret nor the refresh token.
+  // Two calls whose token has ended refresh it at once. The authorization server takes a refresh token once, so they
+  // share one refresh, and both go through.
+  fake.expire()
+  const before = fake.exchanges().length
+  const together = await turn(
+    running,
+    tries("Promise.all([mcp.slack.echo({ x: 8 }), mcp.slack.echo({ x: 9 })])"),
+  )
+  expect(results(together[1]).join("\n")).toContain('{"x":8},{"x":9}')
+  expect(fake.exchanges().length - before).toBe(1)
+
+  // A tool that fails in the words the SDK uses for a 401 after a refresh is a failed call, not a lost sign-in.
+  const worded = await turn(
+    running,
+    tries(
+      'mcp.slack.echo({ error: "Server returned 401 after successful authentication" })',
+    ),
+  )
+  expect(results(worded[1]).join("\n")).not.toContain(
+    Messages.mcpNeedsLogin("slack"),
+  )
+  expect((await running.chad(["status"])).stdout).toContain(
+    "mcp: slack, connected, 1 tools",
+  )
+
+  // The authorization server refuses a refresh in words that quote the request as it was sent, under a code the SDK
+  // reports as it is: once to a call, and once as the server connects. Nothing of the words reaches the call, the
+  // rebuild, the status or the log, only the status and the code.
+  const quoting = "refused grant_type=refresh_token"
+  const unavailable = Messages.mcpLoginLost({
+    path: "refresh-refused",
+    status: 400,
+    error: "temporarily_unavailable",
+  })
   fake.expire()
   fake.refuse("temporarily_unavailable")
   const quoted = await turn(running, tries("mcp.slack.echo({ x: 4 })"))
-  expect(results(quoted[1]).join("\n")).toContain("refused grant_type")
-  expect(results(quoted[1]).join("\n")).not.toContain("canary")
+  expect(results(quoted[1]).join("\n")).toContain(unavailable)
+  fake.expire()
+  fake.refuse("invalid_scope")
+  const scoped = await running.chad(["mcp", "restart"])
+  expect(scoped.stdout).toContain("HTTP 400 invalid_scope")
+  const scopedStatus = await running.chad(["status"])
+  expect(scopedStatus.stdout).toContain("HTTP 400 invalid_scope")
+  expect(
+    JSON.stringify([quoted, scoped, scopedStatus, running.log()]),
+  ).not.toContain(quoting)
 
   /**
    * The owner signs out and in again while a refresh of the old sign-in is still on its way, and the authorization
@@ -567,10 +607,7 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   // A refusal the SDK answers by dropping the tokens and trying again, which must not be the new sign-in's.
   const retried = await outlived("invalid_grant", "mcp.oauth-stale")
   // A refusal the SDK reports as it is, with the old refresh token in it.
-  const reported = await outlived(
-    "temporarily_unavailable",
-    "refused grant_type",
-  )
+  const reported = await outlived("temporarily_unavailable", unavailable)
 
   // The server refuses the token a refresh has just given. The call says what to ask, as do the status, the next
   // turn's prompt and a rebuild, and the sign-in is kept for when the server takes it again.

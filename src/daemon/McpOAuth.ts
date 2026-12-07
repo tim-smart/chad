@@ -69,6 +69,13 @@ export interface Target {
     refresh?: { readonly status?: number; readonly error?: string }
     /** What the SDK last asked the provider to drop. */
     dropped?: Scope
+    /**
+     * Whether a refresh gave tokens that no request has had a success with since. Only then is a 401 the SDK reports
+     * after a refresh its own, and not a server's text that says the same.
+     */
+    renewed?: boolean
+    /** Each refresh on its way, by the form it sends, which a second refresh of the same token joins. */
+    readonly sending: Map<string, Promise<Response>>
   }
 }
 
@@ -109,20 +116,17 @@ const refreshing = (init: RequestInit | undefined) =>
  * text of its own in the log through its `error` field.
  */
 const errorCodeOf = (response: Response): Promise<string | undefined> =>
-  response
-    .clone()
-    .json()
-    .then(
-      (body: unknown) => {
-        const error =
-          typeof body === "object" && body !== null && "error" in body
-            ? body.error
-            : undefined
-        if (typeof error !== "string") return undefined
-        return Object.hasOwn(OAUTH_ERRORS, error) ? error : "unrecognized"
-      },
-      () => undefined,
-    )
+  response.json().then(
+    (body: unknown) => {
+      const error =
+        typeof body === "object" && body !== null && "error" in body
+          ? body.error
+          : undefined
+      if (typeof error !== "string") return undefined
+      return Object.hasOwn(OAUTH_ERRORS, error) ? error : "unrecognized"
+    },
+    () => undefined,
+  )
 
 /**
  * What a server's stored sign-in is bound to: its URL and every value of its `oauth` block. A server whose URL or
@@ -355,6 +359,45 @@ export const make = Effect.fnUntraced(function* (options: {
   const needsLogin = (name: string) => new Error(Messages.mcpNeedsLogin(name))
 
   /**
+   * Sends a layer's refresh and notes how the token endpoint answered. A refusal is handed to the SDK as its status and
+   * its code alone, with chad's own words for it: the SDK repeats the description of a refusal in the error a call
+   * fails with, which clanka logs and the status shows, and the endpoint may quote the request it refuses.
+   */
+  const refresh = async (
+    trail: Target["trail"],
+    url: string | URL,
+    init: RequestInit | undefined,
+  ) => {
+    // A refresh that reaches no server leaves an empty answer.
+    trail.refresh = {}
+    const response = await fetch(url, init)
+    if (response.status < 400) {
+      trail.refresh = { status: response.status }
+      return response
+    }
+    const error = await errorCodeOf(response)
+    const refused = {
+      status: response.status,
+      ...(error === undefined ? {} : { error }),
+    }
+    trail.refresh = refused
+    return Response.json(
+      {
+        // The SDK reads any code it does not know as a server error, which a code it does not get is told as.
+        error:
+          error === undefined || error === "unrecognized"
+            ? "server_error"
+            : error,
+        error_description: Messages.mcpLoginLost({
+          path: "refresh-refused",
+          ...refused,
+        }),
+      },
+      { status: response.status },
+    )
+  }
+
+  /**
    * Notes that a layer's sign-in of the server stopped working, and logs why once. A refresh the layer sent since its
    * tokens were last saved is why, whichever step then found nothing to go on with.
    */
@@ -519,6 +562,7 @@ export const make = Effect.fnUntraced(function* (options: {
         refused.delete(name)
         delete target.trail.refresh
         delete target.trail.dropped
+        if (sign === undefined) target.trail.renewed = true
         regained(name)
         // The layers built before this sign-in ran on another.
         if (sign !== undefined) replaced(name)
@@ -694,7 +738,7 @@ export const make = Effect.fnUntraced(function* (options: {
         ),
         oauth,
         passed,
-        trail: {},
+        trail: { sending: new Map() },
         scrub: McpFile.scrubber([resolved], () => [
           ...hidden(),
           ...passed,
@@ -706,7 +750,8 @@ export const make = Effect.fnUntraced(function* (options: {
     needsLogin: (target) =>
       own(target)?.tokens === undefined || refused.has(target.name),
     refuses: (target, error) => {
-      if (!error.includes(stillUnauthorized)) return false
+      if (!error.includes(stillUnauthorized) || target.trail.renewed !== true)
+        return false
       lose(target, "refused-after-refresh")
       refused.add(target.name)
       return true
@@ -720,18 +765,24 @@ export const make = Effect.fnUntraced(function* (options: {
       return lost?.binding === bindingOf(target) ? lost.loss : undefined
     },
     provider: (target) => providerOf(target),
-    fetch: (target) => async (url, init) => {
-      if (!refreshing(init)) return fetch(url, init)
-      // A refresh that reaches no server leaves an empty answer.
-      target.trail.refresh = {}
-      const response = await fetch(url, init)
-      const error =
-        response.status >= 400 ? await errorCodeOf(response) : undefined
-      target.trail.refresh = {
-        status: response.status,
-        ...(error === undefined ? {} : { error }),
+    fetch: (target) => (url, init) => {
+      const { trail } = target
+      if (!refreshing(init))
+        return fetch(url, init).then((response) => {
+          if (response.ok) delete trail.renewed
+          return response
+        })
+      // Two calls whose token ended together each refresh it, and an authorization server that takes a refresh token
+      // once would refuse the second and have the SDK drop the tokens the first was given. So they share one refresh.
+      const form = String(init?.body)
+      let sent = trail.sending.get(form)
+      if (sent === undefined) {
+        sent = refresh(trail, url, init).finally(() =>
+          trail.sending.delete(form),
+        )
+        trail.sending.set(form, sent)
       }
-      return response
+      return sent.then((response) => response.clone())
     },
     refusing: (name) => {
       const unauthorized = () => {

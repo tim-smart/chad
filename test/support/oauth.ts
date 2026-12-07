@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net"
 export interface Options {
   /** The client the owner registered, which the token endpoint asks the secret of. With none, clients register. */
   readonly client?: { readonly id: string; readonly secret: string }
-  /** The tools the MCP server lists. */
+  /** The tools the MCP server lists. Each echoes its arguments, or fails with the text of an `error` argument. */
   readonly tools?: ReadonlyArray<string>
 }
 
@@ -122,6 +122,13 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
           })
         if (method === "tools/call") {
           if (brief) access = undefined
+          // A tool fails with the text its `error` argument holds, as a server words its own failures.
+          const error = params.arguments?.error
+          if (typeof error === "string")
+            return result({
+              isError: true,
+              content: [{ type: "text", text: error }],
+            })
           return result({
             content: [
               { type: "text", text: JSON.stringify(params.arguments ?? {}) },
