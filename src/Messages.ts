@@ -6,6 +6,7 @@ import * as BundledNames from "./BundledNames.ts"
 import * as Connections from "./Connections.ts"
 import type * as Failed from "./daemon/Failed.ts"
 import type { Format } from "./daemon/Format.ts"
+import type * as McpOAuth from "./daemon/McpOAuth.ts"
 import { type LoginKind, onClaudeCode } from "./ModelText.ts"
 import type * as Repo from "./Repo.ts"
 
@@ -1959,6 +1960,24 @@ export interface McpServerState {
   readonly error?: string
 }
 
+/** Why a server's sign-in stopped working, as status and a rebuild show it. It names no token and no secret. */
+export const mcpLoginLost = (loss: McpOAuth.Loss) => {
+  switch (loss.path) {
+    case "refresh-refused":
+      return `the token endpoint refused a refresh with HTTP ${loss.status}${loss.error === undefined ? "" : ` ${loss.error}`}`
+    case "refresh-failed":
+      return loss.status === undefined
+        ? "a token refresh reached no server"
+        : `a token refresh got an unusable HTTP ${loss.status} answer`
+    case "refused-after-refresh":
+      return "the server answered 401 to a freshly refreshed token"
+    case "no-refresh-token":
+      return "its access token stopped working and no refresh token is stored"
+    case "nothing-stored":
+      return "nothing usable is stored for it"
+  }
+}
+
 /** One MCP server's line in what an apply, a secret change or `chad mcp restart` prints. */
 export const mcpServerLine = (server: McpServerState) =>
   server.state === "connected"
@@ -1966,7 +1985,7 @@ export const mcpServerLine = (server: McpServerState) =>
     : server.state === "failed"
       ? `MCP server ${server.name}: unavailable: ${firstLine(server.error ?? "")}`
       : server.state === "needs-login"
-        ? `MCP server ${server.name}: needs login. The owner signs in with chad mcp login ${server.name}, or from the button requestMcpLogin posts in chat.`
+        ? `MCP server ${server.name}: needs login${server.error === undefined ? "" : ` because ${server.error}`}. The owner signs in with chad mcp login ${server.name}, or from the button requestMcpLogin posts in chat.`
         : `MCP server ${server.name}: starting.`
 
 /** What a rebuild prints: each server's line, or that none is configured. */

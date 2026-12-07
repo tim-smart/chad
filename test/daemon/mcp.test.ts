@@ -382,8 +382,12 @@ test("a running turn's call in flight is cut by a restart, a call during the reb
   expect(results(next[1]).join("\n")).toContain("fresh")
 }, 60_000)
 
-const needsLogin = (name: string) =>
-  Messages.mcpServerLine({ name, state: "needs-login" })
+const needsLogin = (name: string, error?: string) =>
+  Messages.mcpServerLine({
+    name,
+    state: "needs-login",
+    ...(error === undefined ? {} : { error }),
+  })
 
 /** The stored sign-ins, by server name. */
 const signIns = (data: string): Record<string, Record<string, unknown>> =>
@@ -581,7 +585,12 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   const next = await turn(running, undefined)
   expect(systemText(next[0])).toContain(Messages.mcpNeedsLogin("slack"))
   const rebuilt = await running.chad(["mcp", "restart"])
-  expect(rebuilt.stdout).toContain(needsLogin("slack"))
+  expect(rebuilt.stdout).toContain(
+    needsLogin(
+      "slack",
+      Messages.mcpLoginLost({ path: "refused-after-refresh" }),
+    ),
+  )
   const told = await turn(running, undefined)
   expect(systemText(told[0])).toContain(Messages.mcpNeedsLogin("slack"))
   fake.reject(false)
@@ -610,7 +619,9 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   )
   rmdirSync(blocked)
 
-  // The owner revokes chad. The call fails with what to ask, and no sign-in is begun for it.
+  // The owner revokes chad. The call fails with what to ask, and no sign-in is begun for it. The log and the status say
+  // the refresh was refused and why, with nothing of the refusal's text, which quotes the refresh token and the
+  // client secret.
   fake.revoke()
   // The new chat fake counts from one again, and what it counted before names the threads and messages of the turns
   // above.
@@ -622,6 +633,20 @@ test("an http server with an oauth key comes up needing a login and nothing unat
   )
   const down = await again.chad(["status"])
   expect(down.stdout).toContain("mcp: slack, needs login")
+  expect(down.stdout).toContain("HTTP 400 invalid_grant")
+  const lost = await again.logged(
+    "mcp.oauth-lost",
+    (line) => line.annotations["path"] === "refresh-refused",
+  )
+  expect(lost.annotations).toMatchObject({
+    server: "slack",
+    status: 400,
+    error: "invalid_grant",
+    dropped: "tokens",
+  })
+  const logged = JSON.stringify(again.log())
+  expect(logged).not.toContain("canary")
+  expect(logged).not.toContain(secret)
   expect(signIns(again.data)["slack"]).not.toHaveProperty("pending")
   expect(fake.authorizations()).toHaveLength(asked)
 

@@ -132,8 +132,14 @@ const states = (
         target !== undefined &&
         ((server._tag === "Failed" && oauth.refuses(target, server.error)) ||
           oauth.needsLogin(target))
-      )
-        return { name, state: "needs-login" }
+      ) {
+        const loss = oauth.loss(target)
+        return {
+          name,
+          state: "needs-login",
+          ...(loss === undefined ? {} : { error: Messages.mcpLoginLost(loss) }),
+        }
+      }
       return server._tag === "Connected"
         ? { name, state: "connected", tools: server.tools.length }
         : { name, state: "failed", error: layer.scrub(server.error) }
@@ -229,12 +235,19 @@ export const make = Effect.fnUntraced(function* <E, R>(options: {
     layers.add(built)
     const services = Context.get(
       yield* Layer.buildWithScope(
-        McpServers.layer(config, (name) => {
-          const target = targets.get(name)
-          return target === undefined
-            ? oauth.refusing(name)
-            : oauth.provider(target)
-        }),
+        McpServers.layer(
+          config,
+          (name) => {
+            const target = targets.get(name)
+            return target === undefined
+              ? oauth.refusing(name)
+              : oauth.provider(target)
+          },
+          (name) => {
+            const target = targets.get(name)
+            return target === undefined ? undefined : oauth.fetch(target)
+          },
+        ),
         scope,
       ).pipe(Effect.provideService(Logger.Scrub, logged)),
       McpServers.McpServers,

@@ -17,11 +17,15 @@ import {
   type OAuthClientProvider,
   type OAuthDiscoveryState,
 } from "@modelcontextprotocol/sdk/client/auth.js"
-import { OAuthError } from "@modelcontextprotocol/sdk/server/auth/errors.js"
+import {
+  OAUTH_ERRORS,
+  OAuthError,
+} from "@modelcontextprotocol/sdk/server/auth/errors.js"
 import type {
   OAuthClientInformationMixed,
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js"
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js"
 import {
   Duration,
   Effect,
@@ -59,7 +63,66 @@ export interface Target {
    * out of a text.
    */
   readonly scrub: (text: string) => string
+  /** What a layer's refresh heard and dropped since its tokens were last saved, which a loss of the sign-in reports. */
+  readonly trail: {
+    /** The last refresh's answer: its status, and its OAuth error code when refused. Empty when no answer came. */
+    refresh?: { readonly status?: number; readonly error?: string }
+    /** What the SDK last asked the provider to drop. */
+    dropped?: Scope
+  }
 }
+
+/** What `invalidateCredentials` drops. */
+type Scope = Parameters<
+  NonNullable<OAuthClientProvider["invalidateCredentials"]>
+>[0]
+
+/**
+ * Why a signed-in server came to need a login, as `mcp.oauth-lost` logs it and the status shows it. It holds no token,
+ * secret or text of the authorization server's: its OAuth error code is one the SDK knows, or `unrecognized`.
+ */
+export interface Loss {
+  readonly path:
+    /** The token endpoint answered a refresh with an error. */
+    | "refresh-refused"
+    /** A refresh reached no server, or its answer was unusable. */
+    | "refresh-failed"
+    /** A refresh succeeded and the server answered 401 to the new token. */
+    | "refused-after-refresh"
+    /** The server answered 401 and no refresh token was stored. */
+    | "no-refresh-token"
+    /** The layer needed a client or tokens that nothing stored holds. */
+    | "nothing-stored"
+  readonly status?: number
+  readonly error?: string
+  /** `tokens` follows an `invalid_grant`, and `all` an `invalid_client` or `unauthorized_client`. */
+  readonly dropped?: Scope
+}
+
+/** Whether a request is a refresh, as the SDK sends it to the token endpoint. */
+const refreshing = (init: RequestInit | undefined) =>
+  init?.body instanceof URLSearchParams &&
+  init.body.get("grant_type") === "refresh_token"
+
+/**
+ * The OAuth error code of a token endpoint's refusal. Only a code the SDK knows is kept, so the endpoint cannot put
+ * text of its own in the log through its `error` field.
+ */
+const errorCodeOf = (response: Response): Promise<string | undefined> =>
+  response
+    .clone()
+    .json()
+    .then(
+      (body: unknown) => {
+        const error =
+          typeof body === "object" && body !== null && "error" in body
+            ? body.error
+            : undefined
+        if (typeof error !== "string") return undefined
+        return Object.hasOwn(OAUTH_ERRORS, error) ? error : "unrecognized"
+      },
+      () => undefined,
+    )
 
 /**
  * What a server's stored sign-in is bound to: its URL and every value of its `oauth` block. A server whose URL or
@@ -139,8 +202,12 @@ export interface McpOAuth {
   readonly refuses: (target: Target, error: string) => boolean
   /** Forgets which servers a layer was refused on, as each rebuild connects them again. */
   readonly reset: () => void
+  /** Why the server's sign-in stopped working, when a layer lost it since it was last signed in to. */
+  readonly loss: (target: Target) => Loss | undefined
   /** The provider a layer connects a signed-in server with. It refreshes, and never begins an authorization. */
   readonly provider: (target: Target) => OAuthClientProvider
+  /** The fetch a layer's transport for the server sends with, which notes how the token endpoint answers a refresh. */
+  readonly fetch: (target: Target) => FetchLike
   /** The provider of an HTTP server with no `oauth` key, which turns a 401 into what to change. */
   readonly refusing: (name: string) => OAuthClientProvider
   /** Every stored value that must reach no output: the tokens, a registered client's secret and a pending verifier. */
@@ -173,6 +240,13 @@ export const make = Effect.fnUntraced(function* (options: {
   const entries = new Map<string, Entry>()
   /** The servers whose running connection was answered 401 with nothing left to refresh. */
   const refused = new Set<string>()
+  /** Why each server's sign-in last stopped working, with the binding it stopped working for. */
+  const losses = new Map<
+    string,
+    { readonly binding: string; readonly loss: Loss }
+  >()
+  /** The servers whose loss is logged, which a saved token or a rebuild lets log again. */
+  const told = new Set<string>()
   /**
    * The newest sign-in or sign-out of each server name. A sign-in writes only while it is the newest, so an answer
    * that comes back late to one that was replaced, signed out of or timed out changes nothing.
@@ -281,6 +355,43 @@ export const make = Effect.fnUntraced(function* (options: {
   const needsLogin = (name: string) => new Error(Messages.mcpNeedsLogin(name))
 
   /**
+   * Notes that a layer's sign-in of the server stopped working, and logs why once. A refresh the layer sent since its
+   * tokens were last saved is why, whichever step then found nothing to go on with.
+   */
+  const lose = (target: Target, path: Loss["path"]) => {
+    const { name, trail } = target
+    if (told.has(name)) return
+    told.add(name)
+    const { refresh, dropped } = trail
+    delete trail.refresh
+    delete trail.dropped
+    const loss: Loss = {
+      path:
+        refresh === undefined
+          ? path
+          : (refresh.status ?? 0) >= 400
+            ? "refresh-refused"
+            : "refresh-failed",
+      ...(refresh?.status === undefined ? {} : { status: refresh.status }),
+      ...(refresh?.error === undefined ? {} : { error: refresh.error }),
+      ...(dropped === undefined ? {} : { dropped }),
+    }
+    losses.set(name, { binding: bindingOf(target), loss })
+    runFork(
+      Logger.event(
+        "mcp.oauth-lost",
+        "An MCP server's sign-in stopped working",
+        { server: name, ...loss },
+      ),
+    )
+  }
+  /** Forgets why a server's sign-in stopped working, once it has tokens again or none at all. */
+  const regained = (name: string) => {
+    losses.delete(name)
+    told.delete(name)
+  }
+
+  /**
    * The provider of one server. `sign` is set for the owner's sign-in, which takes the URL the SDK would open and
    * sends no stored token, so the SDK authorizes anew in place of refreshing. Without it the provider is a layer's.
    */
@@ -336,6 +447,11 @@ export const make = Effect.fnUntraced(function* (options: {
     }
     const passTokens = (tokens: OAuthTokens | undefined) =>
       pass(tokens?.access_token, tokens?.refresh_token, tokens?.id_token)
+    /** What a layer fails the SDK with when it cannot go on, once it has noted why. */
+    const lost = (path: Loss["path"]) => {
+      if (sign === undefined) lose(target, path)
+      return needsLogin(name)
+    }
     const configured: OAuthClientInformationMixed | undefined =
       oauth.clientId === undefined
         ? undefined
@@ -366,7 +482,8 @@ export const make = Effect.fnUntraced(function* (options: {
         mine()
         const client = configured ?? own(target)?.client
         // A layer never registers a client: that is the first step of a sign-in.
-        if (client === undefined && sign === undefined) throw needsLogin(name)
+        if (client === undefined && sign === undefined)
+          throw lost("nothing-stored")
         pass(client?.client_secret)
         return client
       },
@@ -394,12 +511,15 @@ export const make = Effect.fnUntraced(function* (options: {
         mine()
         // A layer only refreshes the tokens of a sign-in that is stored. It never makes one.
         if (sign === undefined && own(target)?.tokens === undefined) {
-          throw needsLogin(name)
+          throw lost("nothing-stored")
         }
         update(target, (entry) => {
           entry.tokens = tokens
         })
         refused.delete(name)
+        delete target.trail.refresh
+        delete target.trail.dropped
+        regained(name)
         // The layers built before this sign-in ran on another.
         if (sign !== undefined) replaced(name)
         return saved()
@@ -409,7 +529,7 @@ export const make = Effect.fnUntraced(function* (options: {
         mine()
         if (sign === undefined) {
           refused.add(name)
-          throw needsLogin(name)
+          throw lost("no-refresh-token")
         }
         sign.url = url
       },
@@ -427,13 +547,14 @@ export const make = Effect.fnUntraced(function* (options: {
       codeVerifier: () => {
         mine()
         const verifier = own(target)?.pending?.verifier
-        if (verifier === undefined) throw needsLogin(name)
+        if (verifier === undefined) throw lost("nothing-stored")
         pass(verifier)
         return verifier
       },
       invalidateCredentials: (scope) => {
         // A sign-in sent no stored token, so a code the server refused says nothing of the tokens in use.
         if (sign !== undefined && scope === "tokens") return
+        if (sign === undefined) target.trail.dropped = scope
         return change((entry) => {
           if (scope === "all" || scope === "client") delete entry.client
           if (scope === "all" || scope === "tokens") delete entry.tokens
@@ -573,6 +694,7 @@ export const make = Effect.fnUntraced(function* (options: {
         ),
         oauth,
         passed,
+        trail: {},
         scrub: McpFile.scrubber([resolved], () => [
           ...hidden(),
           ...passed,
@@ -585,11 +707,32 @@ export const make = Effect.fnUntraced(function* (options: {
       own(target)?.tokens === undefined || refused.has(target.name),
     refuses: (target, error) => {
       if (!error.includes(stillUnauthorized)) return false
+      lose(target, "refused-after-refresh")
       refused.add(target.name)
       return true
     },
-    reset: () => refused.clear(),
+    reset: () => {
+      refused.clear()
+      told.clear()
+    },
+    loss: (target) => {
+      const lost = losses.get(target.name)
+      return lost?.binding === bindingOf(target) ? lost.loss : undefined
+    },
     provider: (target) => providerOf(target),
+    fetch: (target) => async (url, init) => {
+      if (!refreshing(init)) return fetch(url, init)
+      // A refresh that reaches no server leaves an empty answer.
+      target.trail.refresh = {}
+      const response = await fetch(url, init)
+      const error =
+        response.status >= 400 ? await errorCodeOf(response) : undefined
+      target.trail.refresh = {
+        status: response.status,
+        ...(error === undefined ? {} : { error }),
+      }
+      return response
+    },
     refusing: (name) => {
       const unauthorized = () => {
         throw new Error(Messages.mcpUnauthorized(name))
@@ -702,6 +845,7 @@ export const make = Effect.fnUntraced(function* (options: {
           Messages.mcpLogoutUnsaved(name, written.failure),
         )
       refused.delete(name)
+      regained(name)
       replaced(name)
       return true
     }),

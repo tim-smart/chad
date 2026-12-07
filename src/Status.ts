@@ -171,7 +171,7 @@ const mcp = (server: NonNullable<Report["mcp"]>[number]) =>
     : server.state === "failed"
       ? `mcp: ${server.name}, failed (${Messages.firstLine(server.error ?? "")})`
       : server.state === "needs-login"
-        ? `mcp: ${server.name}, needs login (chad mcp login ${server.name})`
+        ? `mcp: ${server.name}, needs login${server.error === undefined ? "" : ` because ${Messages.firstLine(server.error)}`} (chad mcp login ${server.name})`
         : `mcp: ${server.name}, starting`
 
 /** A time as the blocks print it: UTC, to the second. */
