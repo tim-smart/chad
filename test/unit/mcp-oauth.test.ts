@@ -79,10 +79,8 @@ it("a refresh sent while another of the same token saves its client joins it, la
   // The first refresh gets its answer and waits on the store as it saves the client. The second is sent then, with
   // the refresh token the first has spent.
   const sent = fake.exchanges().length
-  let release = () => {}
-  store.paused = new Promise((resolve) => {
-    release = resolve
-  })
+  const paused = Promise.withResolvers<void>()
+  store.paused = paused.promise
   const a = auth(provider, { serverUrl: fake.url, fetchFn })
   await until(() => store.writing)
   const b = auth(provider, { serverUrl: fake.url, fetchFn })
@@ -90,24 +88,22 @@ it("a refresh sent while another of the same token saves its client joins it, la
   await until(
     () => !oauth.signedIn(target) || oauth.hidden().includes(fake.access()!),
   )
-  // A third refreshes the tokens the second installed, and the endpoint gives the same tokens again. It saves them,
-  // which changes nothing, or drops what was known of them.
-  fake.reuse("both")
-  let third = false
-  const c = auth(provider, { serverUrl: fake.url, fetchFn }).finally(() => {
-    third = true
-  })
-  await until(() => third || target.trail.issued.size === 0)
+  // A third refreshes the tokens the second installed and installs its own, which the first's late save must leave.
+  const c = auth(provider, { serverUrl: fake.url, fetchFn })
+  await until(
+    () =>
+      fake.exchanges().length - sent === 2 &&
+      oauth.hidden().includes(fake.access()!),
+  )
   // A fourth refreshes them and its refresh token is spent, but the body of its answer has not come when the first
   // saves at last. The fourth's refresh is still the one a fifth of the same tokens shares.
-  fake.reuse(undefined)
   const body = fake.hold("/token", { headers: true })
   const d = auth(provider, { serverUrl: fake.url, fetchFn })
   await body.taken
   delete store.paused
-  release()
+  paused.resolve()
   await Promise.allSettled([a, b])
-  expect(target.trail.sending.size).toBe(1)
+  expect(target.trail.sending).toBeDefined()
   let refreshing = false
   const e = auth(provider, {
     serverUrl: fake.url,
@@ -128,7 +124,7 @@ it("a refresh sent while another of the same token saves its client joins it, la
   expect(fake.exchanges().length - sent).toBe(3)
   const installed = JSON.parse(readFileSync(path, "utf8")).linear.tokens
   expect(installed.access_token).toBe(fake.access())
-  expect(target.trail.issued.size + target.trail.sending.size).toBe(0)
+  expect(target.trail.sending).toBeUndefined()
   // The next start refreshes with the tokens on the volume.
   const next = await make()
   const restarted = next.target("linear", resolved)!
@@ -142,7 +138,7 @@ it("a refresh sent while another of the same token saves its client joins it, la
 
 it("a refresh that gives the same access token with a new refresh token installs both, and the next start refreshes with them", async () => {
   const { fake, make, resolved, path } = await signedIn()
-  fake.reuse("access")
+  fake.reuse(true)
   // Each start reads the store anew, so the second refresh sends what the first saved.
   for (const _ of [1, 2]) {
     const oauth = await make()

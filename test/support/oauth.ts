@@ -38,11 +38,8 @@ export interface FakeOAuth {
    * grant no longer covers it though its authorization server still refreshes.
    */
   readonly reject: (on: boolean) => void
-  /**
-   * Makes a refresh give the access token it was sent with again: with a new refresh token for `access`, and the one it
-   * was sent with for `both`. With none each refresh gives new tokens.
-   */
-  readonly reuse: (keep: "access" | "both" | undefined) => void
+  /** Makes a refresh give the access token it was sent with again, with a new refresh token. */
+  readonly reuse: (on: boolean) => void
   /** Makes the token endpoint refuse its next request with this error, whatever the request holds. */
   readonly refuse: (error: string) => void
   /**
@@ -95,7 +92,7 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
   let refresh: string | undefined
   let count = 0
   let rejecting = false
-  let reusing: "access" | "both" | undefined
+  let reusing = false
   let brief = false
   let refusing: string | undefined
   let moving: { readonly location: string; readonly error: string } | undefined
@@ -268,17 +265,14 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
           form["refresh_token"] !== refresh
         )
           return refuse("invalid_grant")
-        const keep =
-          form["grant_type"] === "refresh_token" ? reusing : undefined
         access =
-          keep !== undefined && access !== undefined
+          reusing &&
+          form["grant_type"] === "refresh_token" &&
+          access !== undefined
             ? access
             : `access-canary-${++count}`
         // A form writes the token otherwise than it is.
-        refresh =
-          keep === "both" && refresh !== undefined
-            ? refresh
-            : `refresh~canary-${++count}`
+        refresh = `refresh~canary-${++count}`
         issued.push(access, refresh)
         return json(200, {
           access_token: access,
@@ -313,8 +307,8 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
     reject: (on) => {
       rejecting = on
     },
-    reuse: (keep) => {
-      reusing = keep
+    reuse: (on) => {
+      reusing = on
     },
     refuse: (error) => {
       refusing = error
@@ -323,21 +317,16 @@ export const make = async (options: Options = {}): Promise<FakeOAuth> => {
       moving = { location, error }
     },
     hold: (path, options = {}) => {
-      let release = () => {}
-      let take = () => {}
-      const taken = new Promise<void>((resolve) => {
-        take = resolve
-      })
+      const gate = Promise.withResolvers<void>()
+      const taken = Promise.withResolvers<void>()
       holds.push({
         path,
         holding: options.holding,
         headers: options.headers ?? false,
-        gate: new Promise((resolve) => {
-          release = resolve
-        }),
-        take,
+        gate: gate.promise,
+        take: taken.resolve,
       })
-      return Object.assign(() => release(), { taken })
+      return Object.assign(() => gate.resolve(), { taken: taken.promise })
     },
     approve: async (url) => {
       const response = await fetch(url, { redirect: "manual" })

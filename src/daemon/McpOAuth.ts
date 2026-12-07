@@ -65,8 +65,8 @@ export interface Target {
   readonly scrub: (text: string) => string
   /** What a layer's refresh heard and dropped since its tokens were last saved, which a loss of the sign-in reports. */
   readonly trail: {
-    /** The last refresh's answer: its status, and its OAuth error code when refused. Empty when no answer came. */
-    refresh?: { readonly status?: number; readonly error?: string }
+    /** What the last refresh heard of the token endpoint, as the loss it makes when the SDK then gives up. */
+    refresh?: Omit<Loss, "dropped">
     /** What the SDK last asked the provider to drop. */
     dropped?: Scope
     /**
@@ -75,14 +75,8 @@ export interface Target {
      * request of the transport, an older token's included, and a server's own text may say the same.
      */
     renewed?: { readonly token: string; refused: boolean }
-    /**
-     * Each refresh on its way, by its URL and the form it sends, which a second refresh of the same token joins. One
-     * that succeeded is on its way until its tokens are saved or the SDK gives up on it: before it saves them the SDK
-     * may save the client, which waits on the volume.
-     */
-    readonly sending: Map<string, Promise<Answer>>
-    /** The tokens refreshes gave that a caller has yet to save, by `issuedKey`. */
-    readonly issued: Map<string, Issued>
+    /** The refresh on its way, which a second refresh of the same token joins. */
+    sending?: Sending
   }
 }
 
@@ -113,10 +107,12 @@ export interface Loss {
   readonly dropped?: Scope
 }
 
-/** Whether a request is a refresh, as the SDK sends it to the token endpoint. */
-const refreshing = (init: RequestInit | undefined) =>
+/** The form of a refresh, as the SDK sends it to the token endpoint, and none for any other request. */
+const refreshOf = (init: RequestInit | undefined) =>
   init?.body instanceof URLSearchParams &&
   init.body.get("grant_type") === "refresh_token"
+    ? init.body
+    : undefined
 
 /**
  * An answer of the token endpoint, read whole, which each refresh that shares it is handed as its own response. A
@@ -127,25 +123,23 @@ interface Answer {
   readonly status: number
   readonly headers: Readonly<Record<string, string>>
   readonly body: string
-  /** What the tokens a successful refresh gave are known by, `issuedKey`. */
-  readonly issued?: string
+  /** What the tokens it gives are known by, `issuedKey`. None for a refusal, and for an answer that is no JSON object. */
+  readonly issued: string | undefined
 }
 
 /**
- * Tokens a refresh gave, which each caller that shared the refresh hands the provider to save, as does each caller of
- * a later refresh that gave the same tokens again. Only the first save installs them. A later one may come after a
- * later refresh replaced them, as the first caller can wait on the volume while it saves the client, so it changes
- * nothing. A later refresh starts only from installed tokens, as one of the same tokens joins this one.
+ * A layer's refresh on its way. One that gave tokens is on its way until they are saved or the SDK gives up on it:
+ * before it saves them the SDK may save the client, which waits on the volume, and a refresh of the same token sent
+ * meanwhile joins this one. Each caller that shares it hands the provider its tokens to save. A layer installs only
+ * the tokens of the refresh on its way, so the first save installs them and ends it. A later save changes nothing,
+ * as it may come after a later refresh replaced them.
  */
-interface Issued {
-  installed: boolean
-  /** The callers that have the tokens and have not saved them. */
-  holders: number
-  /**
-   * The refreshes that gave them, by their key in `sending`, which are done once the tokens are saved. The first save
-   * releases each that is still under its key, since a later refresh of the same form takes the key once it is free.
-   */
-  readonly sent: Map<string, Promise<Answer>>
+interface Sending {
+  /** Its URL and the form it sends. */
+  readonly form: string
+  readonly answer: Promise<Answer>
+  /** `Answer.issued`, once it is answered. */
+  issued?: string
 }
 
 /** What a refresh's tokens are known by: the access token and the refresh token the SDK saves. */
@@ -154,7 +148,6 @@ const issuedKey = (access: unknown, refresh: unknown) =>
 
 /** The tokens a refresh's answer gives, as the SDK saves them: it keeps the spent refresh token when none is new. */
 const issuedBy = (spent: string | null, body: string): string | undefined => {
-  if (spent === null) return undefined
   try {
     const tokens: unknown = JSON.parse(body)
     if (typeof tokens !== "object" || tokens === null) return undefined
@@ -165,15 +158,16 @@ const issuedBy = (spent: string | null, body: string): string | undefined => {
   }
 }
 
-const answer = (status: number, headers: Headers, body: string): Answer => ({
-  status,
+const answer = (response: Response, body: string, issued?: string): Answer => ({
+  status: response.status,
   headers: Object.fromEntries(
     ["content-type", "location"].flatMap((name) => {
-      const value = headers.get(name)
+      const value = response.headers.get(name)
       return value === null ? [] : [[name, value]]
     }),
   ),
   body,
+  issued,
 })
 
 /** Whether a refusal's code is one the SDK acts on, as it reads every other as a server error. */
@@ -444,45 +438,35 @@ export const make = Effect.fnUntraced(function* (options: {
     trail: Target["trail"],
     url: string | URL,
     init: RequestInit | undefined,
+    form: URLSearchParams,
   ) => {
-    // A refresh that reaches no server leaves an empty answer.
-    trail.refresh = {}
+    // A refresh that reaches no server has failed, as has one whose tokens the SDK then cannot use.
+    trail.refresh = { path: "refresh-failed" }
     const response = await fetch(url, init)
     if (response.ok) {
-      trail.refresh = { status: response.status }
+      trail.refresh = { path: "refresh-failed", status: response.status }
       const body = await response.text()
-      const issued = issuedBy(
-        init?.body instanceof URLSearchParams
-          ? init.body.get("refresh_token")
-          : null,
-        body,
-      )
-      return {
-        ...answer(response.status, response.headers, body),
-        ...(issued === undefined ? {} : { issued }),
-      }
+      return answer(response, body, issuedBy(form.get("refresh_token"), body))
     }
     const error = await errorCodeOf(response)
-    const refused = {
+    const known = knownCode(error)
+    // A redirect with no code the SDK knows is one it words itself, and no refusal.
+    const refused = response.status >= 400 || known
+    const heard = {
+      path: refused ? "refresh-refused" : "refresh-failed",
       status: response.status,
       ...(error === undefined ? {} : { error }),
-    }
-    trail.refresh = refused
-    const known = knownCode(error)
-    // A redirect with no code the SDK knows is one it words itself. A refusal's code the SDK does not know it reads as
-    // a server error, which one with no code is told as.
+    } as const
+    trail.refresh = heard
+    // A refusal's code the SDK does not know it reads as a server error, which one with no code is told as.
     return answer(
-      response.status,
-      response.headers,
-      response.status < 400 && !known
-        ? ""
-        : JSON.stringify({
+      response,
+      refused
+        ? JSON.stringify({
             error: known ? error : "server_error",
-            error_description: Messages.mcpLoginLost({
-              path: "refresh-refused",
-              ...refused,
-            }),
-          }),
+            error_description: Messages.mcpLoginLost(heard),
+          })
+        : "",
     )
   }
 
@@ -498,14 +482,7 @@ export const make = Effect.fnUntraced(function* (options: {
     delete trail.refresh
     delete trail.dropped
     const loss: Loss = {
-      path:
-        refresh === undefined
-          ? path
-          : (refresh.status ?? 0) >= 400 || knownCode(refresh.error)
-            ? "refresh-refused"
-            : "refresh-failed",
-      ...(refresh?.status === undefined ? {} : { status: refresh.status }),
-      ...(refresh?.error === undefined ? {} : { error: refresh.error }),
+      ...(refresh ?? { path }),
       ...(dropped === undefined ? {} : { dropped }),
     }
     losses.set(name, { binding: bindingOf(target), loss })
@@ -517,8 +494,9 @@ export const make = Effect.fnUntraced(function* (options: {
       ),
     )
   }
-  /** Forgets why a server's sign-in stopped working, once it has tokens again or none at all. */
+  /** Forgets that a server's sign-in stopped working and why, once it has tokens again or none at all. */
   const regained = (name: string) => {
+    refused.delete(name)
     losses.delete(name)
     told.delete(name)
   }
@@ -582,12 +560,8 @@ export const make = Effect.fnUntraced(function* (options: {
     /** What a layer fails the SDK with when it cannot go on, once it has noted why. */
     const lost = (path: Loss["path"]) => {
       if (sign === undefined) {
-        // The SDK gives up on the refreshes on their way, one whose answer it could not use included. Tokens a caller
-        // installed stay known, as another that has them may still come to save them late.
-        const { sending, issued } = target.trail
-        sending.clear()
-        for (const [key, tokens] of issued)
-          if (!tokens.installed) issued.delete(key)
+        // The SDK gives up on the refresh on its way.
+        delete target.trail.sending
         lose(target, path)
       }
       return needsLogin(name)
@@ -649,30 +623,24 @@ export const make = Effect.fnUntraced(function* (options: {
       saveTokens: (tokens) => {
         passTokens(tokens)
         mine()
-        // A layer only refreshes the tokens of a sign-in that is stored. It never makes one.
-        if (sign === undefined && own(target)?.tokens === undefined) {
-          throw lost("nothing-stored")
-        }
         const { trail } = target
-        const key = issuedKey(tokens.access_token, tokens.refresh_token)
-        const issued = sign === undefined ? trail.issued.get(key) : undefined
-        if (issued !== undefined) {
-          for (const [form, sent] of issued.sent)
-            if (trail.sending.get(form) === sent) trail.sending.delete(form)
-          issued.sent.clear()
-          if (--issued.holders <= 0) trail.issued.delete(key)
-          // Another caller installed them.
-          if (issued.installed) return
-          issued.installed = true
+        if (sign === undefined) {
+          // A layer only refreshes the tokens of a sign-in that is stored. It never makes one.
+          if (own(target)?.tokens === undefined) throw lost("nothing-stored")
+          // Another caller installed them, or a later refresh replaced them. See `Sending`.
+          if (
+            trail.sending?.issued !==
+            issuedKey(tokens.access_token, tokens.refresh_token)
+          )
+            return
+          delete trail.sending
+          trail.renewed = { token: tokens.access_token, refused: false }
         }
         update(target, (entry) => {
           entry.tokens = tokens
         })
-        refused.delete(name)
         delete trail.refresh
         delete trail.dropped
-        if (sign === undefined)
-          trail.renewed = { token: tokens.access_token, refused: false }
         regained(name)
         // The layers built before this sign-in ran on another.
         if (sign !== undefined) replaced(name)
@@ -848,7 +816,7 @@ export const make = Effect.fnUntraced(function* (options: {
         ),
         oauth,
         passed,
-        trail: { sending: new Map(), issued: new Map() },
+        trail: {},
         scrub: McpFile.scrubber([resolved], () => [
           ...hidden(),
           ...passed,
@@ -861,8 +829,8 @@ export const make = Effect.fnUntraced(function* (options: {
       own(target)?.tokens === undefined || refused.has(target.name),
     refuses: (target, error) => {
       if (
-        !error.includes(stillUnauthorized) ||
-        target.trail.renewed?.refused !== true
+        target.trail.renewed?.refused !== true ||
+        !error.includes(stillUnauthorized)
       )
         return false
       lose(target, "refused-after-refresh")
@@ -880,7 +848,8 @@ export const make = Effect.fnUntraced(function* (options: {
     provider: (target) => providerOf(target),
     fetch: (target) => async (url, init) => {
       const { trail } = target
-      if (!refreshing(init)) {
+      const form = refreshOf(init)
+      if (form === undefined) {
         const response = await fetch(url, init)
         const { renewed } = trail
         if (renewed !== undefined && bearerOf(init) === renewed.token) {
@@ -891,24 +860,9 @@ export const make = Effect.fnUntraced(function* (options: {
       }
       // Two calls whose token ended together each refresh it, and an authorization server that takes a refresh token
       // once would refuse the second and have the SDK drop the tokens the first was given. So they share one refresh.
-      const key = `${String(url)} ${String(init?.body)}`
-      let sent = trail.sending.get(key)
-      if (sent === undefined) {
-        const forget = () => {
-          if (trail.sending.get(key) === sent) trail.sending.delete(key)
-        }
-        sent = refresh(trail, url, init).then(
-          (answered) => {
-            if (answered.status < 200 || answered.status > 299) forget()
-            return answered
-          },
-          (error: unknown) => {
-            forget()
-            throw error
-          },
-        )
-        trail.sending.set(key, sent)
-      } else
+      const key = `${String(url)} ${String(form)}`
+      let sent = trail.sending
+      if (sent?.form === key)
         runFork(
           Logger.event(
             "mcp.oauth-refresh-joined",
@@ -916,18 +870,28 @@ export const make = Effect.fnUntraced(function* (options: {
             { server: target.name },
           ),
         )
-      const answered = await sent
-      if (answered.issued !== undefined) {
-        const tokens = trail.issued.get(answered.issued) ?? {
-          installed: false,
-          holders: 0,
-          sent: new Map(),
+      else {
+        const forget = () => {
+          if (trail.sending === mine) delete trail.sending
         }
-        tokens.holders++
-        tokens.sent.set(key, sent)
-        trail.issued.set(answered.issued, tokens)
+        const mine: Sending = {
+          form: key,
+          answer: refresh(trail, url, init, form).then(
+            (answered) => {
+              // One that gave no tokens is done once it is answered.
+              if (answered.issued === undefined) forget()
+              else mine.issued = answered.issued
+              return answered
+            },
+            (error: unknown) => {
+              forget()
+              throw error
+            },
+          ),
+        }
+        trail.sending = sent = mine
       }
-      return responseOf(answered)
+      return responseOf(await sent.answer)
     },
     refusing: (name) => {
       const unauthorized = () => {
@@ -1040,7 +1004,6 @@ export const make = Effect.fnUntraced(function* (options: {
         return yield* Effect.fail(
           Messages.mcpLogoutUnsaved(name, written.failure),
         )
-      refused.delete(name)
       regained(name)
       replaced(name)
       return true
