@@ -240,8 +240,18 @@ status` says whether the extension is connected and what to do when it is not.
   only a browser that paired with it. The connection is not encrypted, and
   it never leaves the server. Chromium shares no network with asphodel, so neither the desktop nor a page it opens
   reaches asphodel.
-- browse updates itself on chad's volume about once an hour. To hold it at one version, set
-  `OPENCODE_BROWSER_AUTO_UPDATE: "off"` in chad's `environment` in `compose.yaml`.
+- browse updates itself on chad's volume about once an hour. To keep whichever version is installed, turn automatic
+  updates off in `/opt/chad`:
+
+  ```sh
+  docker compose exec chad browse update --mode off
+  ```
+
+  browse keeps the mode in `/data/home/.local/state/browse/auto-update.json` on chad's volume, so it outlives
+  installer runs and image pulls. `browse update --mode on` turns updates back on, and `browse status` shows the
+  current mode. With updates off the relay still asks browse's release service hourly; it only stops installing.
+  `off` does not pick a version: to move to a specific one, run `npm install -g @opencode/browse@<version>` in chad's
+  container and `browse restart` so a running relay switches to it.
 
 ## What is kept, and backups
 
