@@ -29,8 +29,8 @@ services:
       - chad-data:/data
     networks:
       chad:
-        # The browse extension in Chromium reaches the relay here, through the nginx below. The address is fixed so
-        # nginx needs no name lookup when it starts.
+        # The browse extension in Chromium reaches the relay here, through the browse-relay service below. The address
+        # is fixed so that service needs no name lookup.
         ipv4_address: 172.30.72.20
       memory:
     logging: *logging
@@ -122,210 +122,83 @@ configs:
           "mfnicocicmmlkpjnaffgihfjhdgjkdjg;https://clients2.google.com/service/update2/crx"
         ]
       }
-  # The extension connects to browse's relay at 127.0.0.1:19988 unless it is told otherwise. This small s6 service runs
-  # as abc, listens on Chromium's own loopback, and forwards only WebSocket upgrades for /extension to the relay in
-  # chad's container, answering 404 to every other path so no update of the relay can open more of it to Chromium. The
-  # relay obeys only a browser that paired with it. No port of the host leads to it.
+  # The extension connects to browse's relay at 127.0.0.1:19988 unless it is told otherwise. This small service, run
+  # as abc, listens there on Chromium's own loopback and passes the extension's WebSocket at /extension on to the relay
+  # in chad's container, so the extension needs no address. It answers 404 to anything else, so no update of the relay
+  # can open more of it to Chromium. The relay obeys only a browser that paired with it. No port of the host leads to
+  # it.
   browse-relay:
     content: |
       #!/usr/bin/with-contenv bash
       exec s6-setuidgid abc /usr/bin/python3 -u - <<'PY'
       import asyncio
 
-      UPSTREAM_HOST = "172.30.72.20"
-      UPSTREAM_PORT = 19988
-      MAX_HEAD = 16384
       NOT_FOUND = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-      BAD_GATEWAY = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-
-      async def read_head(reader):
-          buf = bytearray()
-          while b"\r\n\r\n" not in buf:
-              chunk = await asyncio.wait_for(reader.read(4096), timeout=10)
-              if not chunk:
-                  return None, b""
-              buf.extend(chunk)
-              if len(buf) > MAX_HEAD:
-                  return None, b""
-          idx = buf.index(b"\r\n\r\n") + 4
-          return bytes(buf[:idx]), bytes(buf[idx:])
 
       def is_extension_ws(head):
-          try:
-              lines = head.decode("latin1").split("\r\n")
-              method, target, version = lines[0].split(" ", 2)
-          except ValueError:
-              return False
-          if method != "GET" or target != "/extension" or version != "HTTP/1.1":
-              return False
-          upgrade = ""
-          connection = ""
-          for line in lines[1:]:
-              if not line or ":" not in line:
-                  continue
-              name, value = line.split(":", 1)
-              key = name.strip().lower()
-              if key == "upgrade":
-                  upgrade = value.strip().lower()
-              elif key == "connection":
-                  connection = value.lower()
-          tokens = {t.strip() for t in connection.split(",") if t.strip()}
-          return upgrade == "websocket" and "upgrade" in tokens
+          request, *lines = head.decode("latin1").split("\r\n")
+          headers = {}
+          for line in lines:
+              name, _, value = line.partition(":")
+              headers[name.strip().lower()] = value.strip().lower()
+          connection = {token.strip() for token in headers.get("connection", "").split(",")}
+          return (
+              request == "GET /extension HTTP/1.1"
+              and headers.get("upgrade") == "websocket"
+              and "upgrade" in connection
+          )
 
-      async def pipe(src, dst):
+      async def pipe(reader, writer):
           try:
-              while True:
-                  data = await src.read(65536)
-                  if not data:
-                      break
-                  dst.write(data)
-                  await dst.drain()
-          except (OSError, asyncio.CancelledError):
-              pass
+              while data := await reader.read(65536):
+                  writer.write(data)
+                  await writer.drain()
           finally:
-              try:
-                  dst.write_eof()
-              except (OSError, RuntimeError, AttributeError):
-                  pass
+              writer.close()
 
       async def handle(reader, writer):
-          upstream_writer = None
           try:
-              head, rest = await read_head(reader)
-              if head is None:
-                  return
+              head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10)
               if not is_extension_ws(head):
                   writer.write(NOT_FOUND)
                   await writer.drain()
                   return
-              try:
-                  upstream_reader, upstream_writer = await asyncio.wait_for(
-                      asyncio.open_connection(UPSTREAM_HOST, UPSTREAM_PORT),
-                      timeout=10,
-                  )
-              except OSError:
-                  writer.write(BAD_GATEWAY)
-                  await writer.drain()
-                  return
+              upstream_reader, upstream_writer = await asyncio.open_connection("172.30.72.20", 19988)
               upstream_writer.write(head)
-              if rest:
-                  upstream_writer.write(rest)
-              await upstream_writer.drain()
-              t1 = asyncio.create_task(pipe(reader, upstream_writer))
-              t2 = asyncio.create_task(pipe(upstream_reader, writer))
-              done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
-              if pending:
-                  _, still_pending = await asyncio.wait(pending, timeout=1)
-                  for task in still_pending:
-                      task.cancel()
-              await asyncio.gather(t1, t2, return_exceptions=True)
-          except (OSError, asyncio.TimeoutError):
+              await asyncio.gather(
+                  pipe(reader, upstream_writer), pipe(upstream_reader, writer), return_exceptions=True
+              )
+          except (OSError, EOFError, asyncio.LimitOverrunError):
               pass
           finally:
-              for w in (upstream_writer, writer):
-                  if w is not None:
-                      try:
-                          w.close()
-                          await w.wait_closed()
-                      except OSError:
-                          pass
+              writer.close()
 
       async def main():
-          server = await asyncio.start_server(handle, "127.0.0.1", 19988)
-          async with server:
-              await server.serve_forever()
+          server = await asyncio.start_server(handle, "127.0.0.1", 19988, limit=16384)
+          await server.serve_forever()
 
       asyncio.run(main())
       PY
-  # Chromium downloads newer browse extension releases from the Chrome Web Store, then stages them in Preferences under
-  # idle_install_info (DelayReason::kWaitForIdle) because the extension's MV3 service worker never goes idle: its active
-  # relay WebSocket sends a keepalive every 20 seconds and its reconnect alarm wakes it every 30 seconds. Since Chromium
-  # runs continuously in this container, staged updates stay pending until Chromium restarts. This service watches
-  # Preferences as abc and sends SIGTERM to the main Chromium browser process once per staged update; RESTART_APP=true
-  # relaunches Chromium immediately, activating the staged version on startup while keeping the profile and pairing.
+  # Chromium downloads a new release of the extension in the background but waits for the extension to go idle before
+  # it switches to it, and the extension's link to the relay keeps it from ever going idle. Chromium runs for as long as
+  # the container does, so the release would wait until the next restart. Once a minute this looks for a release
+  # Chromium is holding back and stops the browser, once for each release, and RESTART_APP starts it again on the new
+  # one, with the same profile and pairing.
   browse-extension-update:
     content: |
       #!/usr/bin/with-contenv bash
-      exec s6-setuidgid abc /usr/bin/python3 -u - <<'PY'
-      import json
-      import os
-      import signal
-      import time
-
-      EXT_ID = "mfnicocicmmlkpjnaffgihfjhdgjkdjg"
-      PROFILE = "/config/profile"
-      PREFS = f"{PROFILE}/Default/Preferences"
-      POLL_SECONDS = 60
-
-      def staged_update():
-          try:
-              with open(PREFS, "r", encoding="utf-8") as f:
-                  prefs = json.load(f)
-          except (OSError, ValueError):
-              return None
-          ext = prefs.get("extensions", {}).get("settings", {}).get(EXT_ID)
-          if not isinstance(ext, dict):
-              return None
-          staged = ext.get("idle_install_info")
-          if not isinstance(staged, dict):
-              return None
-          current_ver = (ext.get("manifest") or {}).get("version")
-          staged_ver = (staged.get("manifest") or {}).get("version")
-          staged_path = staged.get("path")
-          if not isinstance(staged_ver, str) or not staged_ver or staged_ver == current_ver:
-              return None
-          if not isinstance(staged_path, str) or not staged_path:
-              return None
-          ext_dir = os.path.realpath(f"{PROFILE}/Default/Extensions")
-          full_path = os.path.realpath(os.path.join(ext_dir, staged_path))
-          if not full_path.startswith(ext_dir + os.sep) or not os.path.isdir(full_path):
-              return None
-          stamp = f"{staged_ver}:{staged.get('last_update_time', '')}"
-          return current_ver, staged_ver, stamp
-
-      def chromium_browser_pids():
-          pids = []
-          target = f"--user-data-dir={PROFILE}".encode()
-          for name in os.listdir("/proc"):
-              if not name.isdigit():
-                  continue
-              try:
-                  exe = os.readlink(f"/proc/{name}/exe")
-                  with open(f"/proc/{name}/cmdline", "rb") as f:
-                      raw = f.read()
-              except OSError:
-                  continue
-              if os.path.basename(exe) not in ("chromium", "chromium-browser", "chrome"):
-                  continue
-              tokens = raw.replace(b"\x00", b" ").split()
-              if any(t.startswith(b"--type=") for t in tokens):
-                  continue
-              if target not in tokens:
-                  continue
-              pids.append(int(name))
-          return pids
-
-      last_stamp = None
-      while True:
-          time.sleep(POLL_SECONDS)
-          info = staged_update()
-          if info is None:
-              last_stamp = None
-              continue
-          current_ver, staged_ver, stamp = info
-          if stamp == last_stamp:
-              continue
-          pids = chromium_browser_pids()
-          if not pids:
-              continue
-          last_stamp = stamp
-          print(f"[browse-extension-update] activating staged browse extension {current_ver} -> {staged_ver}")
-          for pid in pids:
-              try:
-                  os.kill(pid, signal.SIGTERM)
-              except OSError:
-                  pass
-      PY
+      exec s6-setuidgid abc bash <<'SH'
+      while sleep 60; do
+        staged=$$(jq -r '.extensions.settings.mfnicocicmmlkpjnaffgihfjhdgjkdjg
+          | select(.idle_install_info and .idle_install_info.manifest.version != .manifest.version)
+          | "\(.manifest.version) -> \(.idle_install_info.manifest.version)"' /config/profile/Default/Preferences 2>/dev/null)
+        # The oldest chromium process is the browser, which the others are started from.
+        if [ -n "$$staged" ] && [ "$$staged" != "$$last" ] && pkill -o -x chromium; then
+          echo "[browse-extension-update] activating staged browse extension $$staged"
+          last=$$staged
+        fi
+      done
+      SH
 
 networks:
   # chad and Chromium.
