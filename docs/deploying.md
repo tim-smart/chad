@@ -250,38 +250,12 @@ status` says whether the extension is connected and what to do when it is not.
 ### Extension updates
 
 Chromium installs the browse extension from the Chrome Web Store, by the policy in `deploy/compose.yaml`, and
-downloads each new release in the background. It switches to a release only once the extension is idle, and holds it
-back until then under `idle_install_info` in the profile's `Preferences`. The extension's link to the relay never
-lets it go idle, and Chromium runs for as long as its container does, so a new release used to wait for the next
-restart.
+downloads each new release in the background. It switches to a new release only when the extension is idle, and the
+extension's link to the relay keeps it busy, so the release waits for Chromium's next start. Chromium starts again when
+its container does, which each run of `deploy/install.sh` does when the Chromium image changed. To switch now, run
+`docker compose restart chromium` in `/opt/chad`. The profile, its sign-ins and the pairing are kept.
 
-The `browse-extension-update` service in Chromium's container looks for a held-back release once a minute. When it
-finds one, it stops the browser once for that release, and Chromium starts again on the new version with the same
-profile, sign-ins and pairing. A server installed before this picks it up on the next run of `deploy/install.sh`,
-with nothing to reinstall or clear.
-
-To see the version the relay reports, the extension's active version and any release Chromium is holding back:
-
-```sh
-cd /opt/chad
-docker compose exec chad browse status --json
-docker compose exec chromium jq '.extensions.settings.mfnicocicmmlkpjnaffgihfjhdgjkdjg
-  | {active: .manifest.version, staged: .idle_install_info.manifest.version}' /config/profile/Default/Preferences
-```
-
-To check the update by hand on a paired profile:
-
-1. Stop `chromium`. In its volume, replace
-   `/config/profile/Default/Extensions/mfnicocicmmlkpjnaffgihfjhdgjkdjg/<version>_0` with an older release of the
-   extension, keeping the `key` and `update_url` of its `manifest.json`, and point the extension's entry under
-   `extensions.settings` in `Preferences` at that path and version. Leave the extension's storage, which holds the
-   pairing, alone.
-2. Start `chromium`. `browse status --json` connects on the older version, and Chromium downloads the current release
-   into `idle_install_info`.
-3. Within two minutes, without touching the desktop, `docker compose logs chromium` shows
-   `[browse-extension-update] activating staged browse extension <old> -> <new>` and Chromium starts again.
-   `browse status --json` then reports the new extension version, connected, and `browse navigate
-https://example.com` works without pairing again.
+`docker compose exec chad browse status --json` shows the extension's version.
 
 ## What is kept, and backups
 

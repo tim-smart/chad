@@ -99,8 +99,6 @@ services:
         target: /etc/chromium/policies/managed/browse.json
       - source: browse-relay
         target: /custom-services.d/browse-relay
-      - source: browse-extension-update
-        target: /custom-services.d/browse-extension-update
     # The desktop. It has no password and whoever reaches it uses the browser, so it stays on loopback.
     # `deploy/install.sh` puts it on the tailnet with `tailscale serve`, at port 8443.
     ports:
@@ -114,7 +112,7 @@ services:
 
 configs:
   # The browse extension, which chad drives the browser through. Chromium installs it from the Chrome Web Store on its
-  # next start, downloads newer versions in the background, and it cannot be removed from the desktop.
+  # next start and downloads newer versions in the background, and it cannot be removed from the desktop.
   browse-policy:
     content: |
       {
@@ -192,27 +190,6 @@ configs:
 
       asyncio.run(main())
       PY
-  # Chromium downloads a new release of the extension in the background but waits for the extension to go idle before
-  # it switches to it, and the extension's link to the relay keeps it from ever going idle. Chromium runs for as long as
-  # the container does, so the release would wait until the next restart. Once a minute this looks for a release
-  # Chromium is holding back and stops the browser, once for each release, and RESTART_APP starts it again on the new
-  # one, with the same profile and pairing.
-  browse-extension-update:
-    content: |
-      #!/usr/bin/with-contenv bash
-      exec s6-setuidgid abc bash <<'SH'
-      while sleep 60; do
-        staged=$$(jq -r '.extensions.settings.mfnicocicmmlkpjnaffgihfjhdgjkdjg
-          | select(.idle_install_info and .idle_install_info.manifest.version != .manifest.version)
-          | "\(.manifest.version) -> \(.idle_install_info.manifest.version)"' /config/profile/Default/Preferences 2>/dev/null)
-        # The oldest chromium process is the browser, which the others are started from.
-        if [ -n "$$staged" ] && [ "$$staged" != "$$last" ] && pkill -o -x chromium; then
-          echo "[browse-extension-update] activating staged browse extension $$staged"
-          last=$$staged
-        fi
-      done
-      SH
-
 networks:
   # chad and Chromium.
   chad:
