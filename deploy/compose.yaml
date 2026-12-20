@@ -29,8 +29,8 @@ services:
       - chad-data:/data
     networks:
       chad:
-        # The browse extension in Chromium reaches the relay here, through the nginx below. The address is fixed so
-        # nginx needs no name lookup when it starts.
+        # The browse extension in Chromium reaches the relay here, through the browse-relay service below. The address
+        # is fixed so that service needs no name lookup.
         ipv4_address: 172.30.72.20
       memory:
     logging: *logging
@@ -98,7 +98,7 @@ services:
       - source: browse-policy
         target: /etc/chromium/policies/managed/browse.json
       - source: browse-relay
-        target: /etc/nginx/conf.d/browse.conf
+        target: /custom-services.d/browse-relay
     # The desktop. It has no password and whoever reaches it uses the browser, so it stays on loopback.
     # `deploy/install.sh` puts it on the tailnet with `tailscale serve`, at port 8443.
     ports:
@@ -112,7 +112,7 @@ services:
 
 configs:
   # The browse extension, which chad drives the browser through. Chromium installs it from the Chrome Web Store on its
-  # next start and keeps it up to date, and it cannot be removed from the desktop.
+  # next start and downloads newer versions in the background, and it cannot be removed from the desktop.
   browse-policy:
     content: |
       {
@@ -120,29 +120,76 @@ configs:
           "mfnicocicmmlkpjnaffgihfjhdgjkdjg;https://clients2.google.com/service/update2/crx"
         ]
       }
-  # The extension connects to browse's relay at 127.0.0.1:19988 unless it is told otherwise. The image's nginx, which
-  # serves the desktop, listens there on this container's loopback and passes the connection on to the relay in chad's
-  # container, so the extension needs no address. It passes the extension's link and nothing else, so no update of the
-  # relay can open more of it to Chromium. The relay obeys only a browser that paired with it. No port of the host
-  # leads to it.
+  # The extension connects to browse's relay at 127.0.0.1:19988 unless it is told otherwise. This small service, run
+  # as abc, listens there on Chromium's own loopback and passes the extension's WebSocket at /extension on to the relay
+  # in chad's container, so the extension needs no address. It answers 404 to anything else, so no update of the relay
+  # can open more of it to Chromium. The relay obeys only a browser that paired with it. No port of the host leads to
+  # it.
   browse-relay:
     content: |
-      server {
-        listen 127.0.0.1:19988;
-        location / {
-          return 404;
-        }
-        location = /extension {
-          proxy_pass http://172.30.72.20:19988;
-          proxy_http_version 1.1;
-          proxy_set_header Upgrade $$http_upgrade;
-          proxy_set_header Connection "upgrade";
-          proxy_read_timeout 7d;
-          proxy_send_timeout 7d;
-          proxy_buffering off;
-        }
-      }
+      #!/usr/bin/with-contenv bash
+      exec s6-setuidgid abc /usr/bin/python3 -u - <<'PY'
+      import asyncio
 
+      NOT_FOUND = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+      def is_extension_ws(head):
+          request, *lines = head.decode("latin1").split("\r\n")
+          headers = {}
+          for line in lines:
+              name, _, value = line.partition(":")
+              headers[name.strip().lower()] = value.strip().lower()
+          connection = {token.strip() for token in headers.get("connection", "").split(",")}
+          return (
+              request == "GET /extension HTTP/1.1"
+              and headers.get("upgrade") == "websocket"
+              and "upgrade" in connection
+              and "content-length" not in headers
+              and "transfer-encoding" not in headers
+          )
+
+      async def pipe(reader, writer):
+          try:
+              while data := await reader.read(65536):
+                  writer.write(data)
+                  await writer.drain()
+          finally:
+              writer.close()
+
+      async def handle(reader, writer):
+          upstream_writer = None
+          try:
+              head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10)
+              if not is_extension_ws(head):
+                  writer.write(NOT_FOUND)
+                  await writer.drain()
+                  return
+              upstream_reader, upstream_writer = await asyncio.wait_for(
+                  asyncio.open_connection("172.30.72.20", 19988), timeout=10
+              )
+              upstream_writer.write(head)
+              await upstream_writer.drain()
+              response = await asyncio.wait_for(upstream_reader.readuntil(b"\r\n\r\n"), timeout=10)
+              if not response.startswith(b"HTTP/1.1 101 "):
+                  return
+              writer.write(response)
+              await writer.drain()
+              await asyncio.gather(
+                  pipe(reader, upstream_writer), pipe(upstream_reader, writer), return_exceptions=True
+              )
+          except (OSError, EOFError, asyncio.LimitOverrunError):
+              pass
+          finally:
+              if upstream_writer is not None:
+                  upstream_writer.close()
+              writer.close()
+
+      async def main():
+          server = await asyncio.start_server(handle, "127.0.0.1", 19988, limit=16384)
+          await server.serve_forever()
+
+      asyncio.run(main())
+      PY
 networks:
   # chad and Chromium.
   chad:

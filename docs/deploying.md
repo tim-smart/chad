@@ -235,17 +235,27 @@ status` says whether the extension is connected and what to do when it is not.
   terminal, which is a shell in that container.
 - chad can upload a file from its volume to a page, up to 50 MB at a time. A file Chromium downloads stays on
   Chromium's volume.
-- The extension reaches the relay through the desktop's nginx, which listens on Chromium's own loopback and passes
-  the extension's connection, and nothing else, on to chad's container over the Compose network. The relay obeys
-  only a browser that paired with it. The connection is not encrypted, and
-  it never leaves the server. Chromium shares no network with asphodel, so neither the desktop nor a page it opens
-  reaches asphodel.
-- browse updates itself on chad's volume about once an hour. To keep the version that is installed, run
+- The extension reaches the relay through a small service in Chromium's container, which listens on Chromium's own
+  loopback and passes the extension's connection, and nothing else, on to chad's container over the Compose network.
+  The relay obeys only a browser that paired with it. The connection is not encrypted, and it never leaves the server.
+  Chromium shares no network with asphodel, so neither the desktop nor a page it opens reaches asphodel.
+- browse updates itself on chad's volume about once an hour. That is the CLI and the relay; the extension in Chromium
+  updates on its own, as [Extension updates](#extension-updates) says. To keep the version that is installed, run
   `docker compose exec chad browse update --mode off` in `/opt/chad`. The same command with `--mode on` turns updates
   back on. The mode is kept on chad's volume, so it outlives a new image and another run of the installer. With
   updates off the relay still asks browse's release service just as often, and only stops installing. `off` does not
   pick a version: to move to a specific one, also run `npm install -g @opencode/browse@<version>` and then
   `browse restart` in chad's container.
+
+### Extension updates
+
+Chromium installs the browse extension from the Chrome Web Store, by the policy in `deploy/compose.yaml`, and
+downloads each new release in the background. It switches to a new release only when the extension is idle, and the
+extension's link to the relay keeps it busy, so the release waits for Chromium's next start. Chromium starts again when
+its container does, which each run of `deploy/install.sh` does when the Chromium image changed. To switch now, run
+`docker compose restart chromium` in `/opt/chad`. The profile, its sign-ins and the pairing are kept.
+
+`docker compose exec chad browse status --json` shows the extension's version.
 
 ## What is kept, and backups
 
