@@ -264,7 +264,7 @@ To see the version the relay reports, the extension's active version and any rel
 
 ```sh
 cd /opt/chad
-docker compose exec chad browse status --json | jq '{connected, relay: .relay.version, extension: .extension.version}'
+docker compose exec chad browse status --json
 docker compose exec chromium jq '.extensions.settings.mfnicocicmmlkpjnaffgihfjhdgjkdjg
   | {active: .manifest.version, staged: .idle_install_info.manifest.version}' /config/profile/Default/Preferences
 ```
